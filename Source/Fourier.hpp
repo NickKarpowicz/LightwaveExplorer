@@ -1,3 +1,4 @@
+#pragma once
 #include "vkFFT.h" // IWYU pragma: keep
 #include "pocketfft_hdronly.h"
 #include <cstddef>
