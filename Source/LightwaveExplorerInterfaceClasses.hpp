@@ -2,6 +2,7 @@
 #include "DataStructures.hpp"
 #include "LightwaveExplorerUtilities.h"
 #include <atomic>
+#include <concepts>
 #include <string>
 
 class LoadedInputData {
@@ -115,7 +116,46 @@ class LoadedInputData {
     }
 };
 
+template <std::floating_point T>
+struct GridDescription{
+    std::complex<T> n0 = 0.0;
+    //fixed length arrays
+    PlasmaParameters<T> plasma_params = {}; //[dt^2 * e^2/m * nonlinearAbsorptionStrength, gamma]
+    T chi2_tensor[18] = { 0 };
+    T chi3_tensor[81] = { 0 };
+    T rotation_forward[9] = { 0 };
+    T rotation_backward[9] = { 0 };
+    NonlinearPropertyFlags nonlinear_switches{};
 
+    bool is_cylindric = 0;
+    bool is_3d = 0;
+    bool has_plasma = 0;
+    bool is_nonLinear = 0;
+    bool uses_millers_rule = 0;
+    bool force_linear = 0;
+    int64_t n_time = 0;
+    int64_t n_freq = 0;
+    int64_t n_space_x = 0;
+    int64_t n_space_y = 0;
+    int64_t n_grid_real = 0;
+    int64_t n_grid_complex = 0;
+    T fft_normalization = 0;
+    int crystal_axes = 0;
+    int sellmeier_type = 0;
+    T crystal_theta;
+    T crystal_phi;
+    T frequency_center = 0;
+    T frequency_step = 0;
+    T dt = 0;
+    T dx = 0;
+    T dk_x = 0;
+    T dk_y = 0;
+    T dz = 0;
+    int64_t n_steps = 0;
+    int n_thread = 0;
+    int n_blocks_complex = 0;
+    int n_blocks = 0;
+};
 //Simulation parameter class containing the complete description of the running simulation
 //intended only to be present on the CPU, as certain contents (std::array, std::string) can not
 //be assumed to be implemented on the device.

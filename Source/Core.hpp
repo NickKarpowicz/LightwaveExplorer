@@ -6,12 +6,12 @@
 #include <shared_mutex>
 #include <type_traits>
 
-template <std::floating_point F, typename DeviceType>
+template <std::floating_point F, vpp::Device DeviceType>
 uint32_t fit(const SimulationBatch& launch_parameters){
     return 0u;
 }
 
-template <std::floating_point F, typename Device>
+template <std::floating_point F, vpp::Device Device>
 uint32_t solve(SimulationBatch& batch_parameters){
     Device device;
     for(auto&& [m, s] : std::views::zip(batch_parameters.mutexes, batch_parameters.parameters)){
@@ -22,7 +22,7 @@ uint32_t solve(SimulationBatch& batch_parameters){
     return 0u;
 }
 
-template <std::floating_point F, typename DeviceType>
+template <std::floating_point F, vpp::Device DeviceType>
 uint32_t solve_sequence(const SimulationParameterSet& launch_parameters){
     return 0u;
 }
