@@ -441,7 +441,7 @@ public:
 
 
     template <std::floating_point F>
-    GridDescription<F> grid_description(){
+    GridDescription<F> grid_description() const {
         GridDescription<F> result{};
         result.n_time = Ntime;
         result.n_space_x = Nspace;

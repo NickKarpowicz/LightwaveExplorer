@@ -1,13 +1,14 @@
 #pragma once
+#include "Allocation.hpp"
 #include "Fourier.hpp"
 #include "LightwaveExplorerInterfaceClasses.hpp"
 #include "vpp/vpp.hpp"
 #include <concepts>
+#include <vpp/buffer_vulkan.hpp>
 
 template <std::floating_point F, vpp::Device Device>
-uint32_t solve_uppe(Device& device, SimulationParameterSet& params){
-    GridDescription<F> grid = params.grid_description<F>();
-    std::println("Got grid description: n_grid_real is {}", grid.n_grid_real);
+uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
+    std::println("Got grid description: n_grid_real is {}", allocation.grid.n_grid_real);
     if (params.isFDTD) {
 		//return solveFDTD(d, sCPU, 5, 0, 1e-6, 1e-6);
 	}
@@ -18,7 +19,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params){
 	//canary pointer was here - better way?
 
 	//Core propagation loop
-	for (int64_t i = 0; i < grid.n_steps; ++i) {
+	for (int64_t i = 0; i < allocation.grid.n_steps; ++i) {
 
 		//RK4
 		//runRK4Step(d, 0);
