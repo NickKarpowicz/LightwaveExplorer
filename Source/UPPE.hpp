@@ -6,6 +6,8 @@
 
 template <std::floating_point F, vpp::Device Device>
 uint32_t solve_uppe(Device& device, SimulationParameterSet& params){
+    GridDescription<F> grid = params.grid_description<F>();
+    std::println("Got grid description: n_grid_real is {}", grid.n_grid_real);
     if (params.isFDTD) {
 		//return solveFDTD(d, sCPU, 5, 0, 1e-6, 1e-6);
 	}
@@ -16,7 +18,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params){
 	//canary pointer was here - better way?
 
 	//Core propagation loop
-	for (int64_t i = 0; i < params.Nsteps; ++i) {
+	for (int64_t i = 0; i < grid.n_steps; ++i) {
 
 		//RK4
 		//runRK4Step(d, 0);
@@ -27,9 +29,9 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params){
 		//periodically check if the simulation diverged or was cancelled
 		if (params.cancellationCalled) break;
 		//if (i % 10 == 0 && d.isTheCanaryPixelNaN(canaryPointer)) break;
-		if (!params.isInFittingMode) *params.progressCounter++;
+		if (!params.isInFittingMode) params.progressCounter->fetch_add(1u);
 	}
-	if (params.isInFittingMode && !params.isInSequence) *(params.progressCounter)++;
+	if (params.isInFittingMode && !params.isInSequence) params.progressCounter->fetch_add(1u);
 
 	if(params.axesNumber==2){
 		// d.deviceLaunch(

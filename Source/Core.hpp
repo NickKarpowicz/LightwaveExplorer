@@ -1,6 +1,7 @@
 #pragma once
 #include "Fourier.hpp"
 #include "LightwaveExplorerInterfaceClasses.hpp"
+#include "UPPE.hpp"
 #include "vpp/vpp.hpp"
 #include <concepts>
 #include <shared_mutex>
@@ -18,6 +19,7 @@ uint32_t solve(SimulationBatch& batch_parameters){
         std::lock_guard<std::shared_mutex> lock(m);
         std::println("Got a mutex!");
         std::println("theta: {}", s.crystalTheta);
+        solve_uppe<float, Device>(device,s);
     }
     return 0u;
 }

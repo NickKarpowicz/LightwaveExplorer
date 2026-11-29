@@ -1,5 +1,6 @@
 #pragma once
 #include "DataStructures.hpp"
+#include "LightwaveExplorerHelpers.h"
 #include "LightwaveExplorerUtilities.h"
 #include <atomic>
 #include <concepts>
@@ -130,7 +131,7 @@ struct GridDescription{
     bool is_cylindric = 0;
     bool is_3d = 0;
     bool has_plasma = 0;
-    bool is_nonLinear = 0;
+    bool is_nonlinear = 0;
     bool uses_millers_rule = 0;
     bool force_linear = 0;
     int64_t n_time = 0;
@@ -265,7 +266,7 @@ public:
     int cudaGPUCount = 0;
     int syclGPUCount = 0;
 
-	std::array<double, 38> multipliers = { 0,
+	static constexpr std::array<double, 38> multipliers = { 0,
         1, 1, 1e12, 1e12,
         1e12, 1e12, vPi<double>(), vPi<double>(),
         1e-15, 1e-15, 1e-30, 1e-30,
@@ -285,6 +286,66 @@ public:
     [[nodiscard]] constexpr bool hasPlasma() const {
         return nonlinearAbsorptionStrength > 0.0 || startingCarrierDensity > 0.0;
     }
+
+    std::complex<double> sellmeier(
+		double ls,
+		const double omega,
+		const double* a,
+		const int eqn) const {
+		const double omega2 = omega * omega;
+		double realPart;
+		std::complex<double> compPart;
+		switch (eqn) {
+		case 0:
+			if (ls == -a[3] || ls == -a[6] || ls == -a[9] || ls == -a[12]) return std::complex<double>{};
+			realPart = a[0]
+				+ (a[1] + a[2] * ls) / (ls + a[3])
+				+ (a[4] + a[5] * ls) / (ls + a[6])
+				+ (a[7] + a[8] * ls) / (ls + a[9])
+				+ (a[10] + a[11] * ls) / (ls + a[12])
+				+ a[13] * ls
+				+ a[14] * ls * ls
+				+ a[15] * ls * ls * ls;
+			compPart = kLorentzian<double>() * a[16]
+				/ std::complex<double>(a[17] - omega2, a[18] * omega)
+				+ kLorentzian<double>() * a[19]
+				/ std::complex<double>(a[20] - omega2, a[21] * omega);
+			return std::sqrt(std::max(realPart, 0.9) + compPart);
+		case 1:
+			//up to 7 Lorentzian lines
+			compPart = a[1] / std::complex<double>(a[2] - omega2, a[3] * omega)
+				+ a[4] / std::complex<double>(a[5] - omega2, a[6] * omega)
+				+ a[7] / std::complex<double>(a[8] - omega2, a[9] * omega)
+				+ a[10] / std::complex<double>(a[11] - omega2, a[12] * omega)
+				+ a[13] / std::complex<double>(a[14] - omega2, a[15] * omega)
+				+ a[16] / std::complex<double>(a[17] - omega2, a[18] * omega)
+				+ a[19] / std::complex<double>(a[20] - omega2, a[21] * omega);
+			compPart *= kLorentzian<double>();
+			compPart += a[0];
+			return std::complex<double>((
+				std::sqrt(compPart)).real(),
+				-std::abs((std::sqrt(compPart)).imag()));
+
+		case 100:
+		{
+			if (ls == -a[3]
+				|| ls == -a[6]
+				|| ls == -a[9]
+				|| ls == -a[12]) return std::complex<double>{};
+		}
+		realPart = a[0]
+			+ (a[1] + a[2] * ls) / (ls + a[3])
+			+ (a[4] + a[5] * ls) / (ls + a[6])
+			+ (a[7] + a[8] * ls) / (ls + a[9])
+			+ (a[10] + a[11] * ls) / (ls + a[12])
+			+ a[13] * ls
+			+ a[14] * ls * ls
+			+ a[15] * ls * ls * ls;
+
+		return std::complex<double>(std::sqrt(maxN(realPart, 0.9f)), 0.0f);
+		}
+		return std::complex<double>(1.0,0.0);
+	}
 
     constexpr double getByNumber(const std::size_t index) {
         switch (index) {
@@ -378,6 +439,90 @@ public:
     double saveSlurmScript(const std::string& gpuType, int gpuCount, bool useJobArray, int64_t totalSteps, std::vector<SimulationParameterSet>& params, const class CrystalDatabase& db);
     int readFittingString();
 
+
+    template <std::floating_point F>
+    GridDescription<F> grid_description(){
+        GridDescription<F> result{};
+        result.n_time = Ntime;
+        result.n_space_x = Nspace;
+        result.n_space_y = Nspace2;
+        result.is_3d = is3D;
+        result.n_freq = (Ntime / 2 + 1);
+        result.n_grid_real = Ntime * Nspace * Nspace2;
+        result.n_grid_complex = result.n_freq * Nspace * Nspace2; //size of the positive frequency side of the grid
+        result.fft_normalization = static_cast<F>(1.0 / result.n_grid_real);
+        result.dt = static_cast<F>(tStep);
+        result.dx = static_cast<F>(rStep);
+        result.dk_x = static_cast<F>(twoPi<double>() / (Nspace * rStep));
+        result.dk_y = static_cast<F>(twoPi<double>() / (Nspace2 * rStep));
+        result.frequency_step = static_cast<F>(fStep);
+        result.n_steps = static_cast<int64_t>(round(crystalThickness / propagationStep));
+        result.dz = static_cast<F>(crystalThickness / (result.n_steps)); //adjust step size so that thickness can be varied continuously by fitting
+        result.crystal_axes = axesNumber;
+        result.sellmeier_type = sellmeierType;
+        result.crystal_phi = static_cast<F>(crystalPhi);
+        result.crystal_theta = static_cast<F>(crystalTheta);
+        result.frequency_center = static_cast<F>(pulse1.frequency);
+        result.n_thread = threadsPerBlock;
+        result.n_blocks = static_cast<int>(result.n_grid_real / threadsPerBlock);
+        result.n_blocks_complex = static_cast<int>(result.n_grid_complex / threadsPerBlock);
+        result.is_cylindric = isCylindric;
+        result.force_linear = forceLinear;
+        result.is_nonlinear = (nonlinearSwitches.hasChi2 || nonlinearSwitches.hasChi3);
+        result.uses_millers_rule = (crystalDatabase[materialIndex].nonlinearReferenceFrequencies[0]) != 0.0;
+        result.n0 = sellmeier(
+            twoPi<double>()/result.frequency_center,
+            twoPi<double>()*result.frequency_center,
+            sellmeierCoefficients, //check if I need an offset based on pulse polarization
+            sellmeierType);
+        if (nonlinearAbsorptionStrength > 0. || startingCarrierDensity > 0) {
+            result.has_plasma = true;
+            result.is_nonlinear = true;
+        }
+
+        if (result.force_linear) {
+            result.has_plasma = false;
+            result.is_nonlinear = false;
+        }
+
+        double cosT = cos(crystalTheta);
+        double sinT = sin(crystalTheta);
+        double cosP = cos(crystalPhi);
+        double sinP = sin(crystalPhi);
+        double forward[9] =
+        { cosT * cosP, sinP, -sinT * cosP, -sinP * cosT, cosP, sinP * sinT, sinT, 0, cosT };
+        double backward[9] =
+        { cosT * cosP, -sinP * cosT, sinT, sinP, cosP, 0, -sinT * cosP, sinP * sinT, cosT };
+        for (int64_t i = 0; i < 9; i++) {
+            result.rotation_forward[i] = static_cast<F>(forward[i]);
+            result.rotation_backward[i] = static_cast<F>(backward[i]);
+        }
+
+        result.plasma_params.fieldExponent = static_cast<int>(ceil(bandGapElectronVolts * 241.79893e12 / pulse1.frequency) - 2);
+        result.plasma_params.nonlinearAbsorption = nonlinearAbsorptionStrength; //nonlinear absorption strength parameter
+        result.plasma_params.drudeGamma = drudeGamma; //gamma
+        result.plasma_params.initialDensity = startingCarrierDensity;
+        result.plasma_params.energyFactor = tStep / (elCharge<double>() * bandGapElectronVolts);
+        if (nonlinearAbsorptionStrength > 0.) {
+            result.plasma_params.integrationFactor = tStep
+                * 2.817832e-08 / (effectiveMass * eps0<double>()); // dt*e* e / epsilon0*m;
+        }
+        else {
+            result.plasma_params.integrationFactor = 0.0;
+        }
+
+        for (int j = 0; j < 18; ++j) {
+            result.chi2_tensor[j] = static_cast<F>(2e-12 * chi2Tensor[j]); //go from d in pm/V to chi2 in m/V
+            if (j > 8) result.chi2_tensor[j] *= 2.0; //multiply cross-terms by 2 for consistency with convention
+        }
+
+        result.nonlinear_switches = nonlinearSwitches;
+
+        for (int64_t i = 0; i < 81; i++) {
+            result.chi3_tensor[i] = static_cast<F>(chi3Tensor[i]);
+        }
+        return result;
+    }
 
     template <typename deviceFP, typename C>
     void initializeDeviceParameters(DeviceParameterSet<deviceFP, C>* s) {

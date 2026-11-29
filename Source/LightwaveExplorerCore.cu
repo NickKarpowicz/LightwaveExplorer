@@ -80,7 +80,7 @@ namespace hostFunctions{
 			+ a[13] * ls
 			+ a[14] * ls * ls
 			+ a[15] * ls * ls * ls;
-		//"real-valued equation has no business being < 1" - causality
+
 		return std::complex<double>(std::sqrt(maxN(realPart, 0.9f)), 0.0f);
 		}
 		return std::complex<double>(1.0,0.0);
