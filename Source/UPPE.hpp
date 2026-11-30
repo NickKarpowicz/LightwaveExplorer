@@ -5,12 +5,288 @@
 #include "vpp/vpp.hpp"
 #include <concepts>
 #include <vpp/buffer_vulkan.hpp>
+#include <vpp/device_vulkan.hpp>
 #include <vpp/indexing.hpp>
 
 template <std::floating_point F>
-bool complex_isnan(std::complex<F>& x){
+bool complex_isnan(const std::complex<F>& x){
     return std::isnan(x.real()) || std::isnan(x.imag());
 }
+
+// Calculate the fourier optics propagator (e^ik_z*d)
+//  for a given set of values of the maknitude of k, transverse k (dk1, dk2)
+//  a reference k0 which defines the speed of the moving frame,
+//  and distance d over which to propagate
+template <typename real_t>
+std::complex<real_t>
+fourier_propagator(const std::complex<real_t> k, const real_t dk1, const real_t dk2,
+                  const real_t k0, const real_t d) {
+
+  if (isnan(k0) || isnan(dk1) || isnan(dk2) || complex_isnan(k) ||
+      k.real() == 0.0f)
+    return std::complex<real_t>(0.0f,0.0f);
+  if ((std::abs(dk2) < 0.1f * k.real()) &&
+      (std::abs(dk1) < 0.1f * k.real())) {
+    real_t halfOverKr = (0.5f / k.real()) * (dk1 * dk1 + dk2 * dk2);
+    real_t kMoving = k.real() - k0;
+    std::complex<real_t> returnVal = std::complex<real_t>(d * k.imag(), d * (halfOverKr - kMoving));
+    return complex_isnan(returnVal) ? std::complex<real_t>(0.0f,0.0f) : std::exp(returnVal);
+  }
+  std::complex<real_t> kz = (std::sqrt(-dk2 * dk2 / (k + std::abs(dk1)) + k -
+                                  std::abs(dk1)) *
+                      std::sqrt(k + std::abs(dk1)) -
+                  k0);
+  if (kz.imag() > 0.0f)
+    kz = std::complex<real_t>(kz.real(), -kz.imag());
+  kz = std::complex<real_t>(d * kz.imag(), -d * kz.real());
+  if (complex_isnan(kz))
+    return std::complex<real_t>(0.0f,0.0f);
+  return std::exp(kz);
+}
+//
+// // give the Dawson function value at x
+// // used for Gaussian-based "Sellmeier" equation,
+// //  as it is the Hilbert transform of the Gaussian function
+// //  (susceptibility obeys Kramers-Kronig relations)
+// // based on Rybicki G.B., Computers in Physics, 3,85-87 (1989)
+// // this is the simplest implementation of the formula he provides,
+// //  he also suggests speed improvements in case
+// // evaluation of this becomes a bottleneck
+// // macro for the two versions because I don't want to lose precision in the
+// // double version but Intel Xe graphics need the constants as floats, and CUDA
+// // doesn't work with the
+// //[[maybe_unused]] attribute... and I don't like compiler warnings.
+// [[maybe_unused]] static float deviceDawson(const float x) {
+//
+//   // parameters determining accuracy (higher n, smaller h -> more accurate but
+//   // slower)
+//   const int n = 15;
+//   const float h = 0.3f;
+//
+//   // series expansion for small x
+//   if (std::abs(x) < 0.2f) {
+//     const float x2 = x * x;
+//     const float x4 = x2 * x2;
+//     return x * (1.0f - 2.0f * x2 / 3.0f + 4.0f * x4 / 15.0f -
+//                 8.0f * x2 * x4 / 105.0f + (16.0f / 945.0f) * x4 * x4 -
+//                 (32.0f / 10395.0f) * x4 * x4 * x2);
+//   }
+//
+//   const int n0 = 2 * (int)(round(0.5f * x / h));
+//   const float x0 = h * n0;
+//   const float xp = x - x0;
+//   float d = 0.0f;
+//   for (int i = -n; i < n; i++) {
+//     if (i % 2 != 0) {
+//       d += std::exp(-(xp - i * h) * (xp - i * h)) / (i + n0);
+//     }
+//   }
+//   return invSqrtPi<float>() * d;
+// }
+//
+// [[maybe_unused]] static double deviceDawson(const double x) {
+//
+//   // parameters determining accuracy (higher n, smaller h -> more accurate but
+//   // slower)
+//   const int n = 15;
+//   const double h = 0.3;
+//
+//   // series expansion for small x
+//   if (std::abs(x) < 0.2) {
+//     const double x2 = x * x;
+//     const double x4 = x2 * x2;
+//     return x * (1.0 - 2.0 * x2 / 3.0 + 4.0 * x4 / 15.0 - 8.0 * x2 * x4 / 105.0 +
+//                 (16.0 / 945) * x4 * x4 - (32.0 / 10395) * x4 * x4 * x2);
+//   }
+//
+//   const int n0 = 2 * (int)(round(0.5 * x / h));
+//   const double x0 = h * n0;
+//   const double xp = x - x0;
+//   double d = 0.0;
+//   for (int i = -n; i < n; i++) {
+//     if (i % 2 != 0) {
+//       d += std::exp(-(xp - i * h) * (xp - i * h)) / (i + n0);
+//     }
+//   }
+//   return invSqrtPi<double>() * d;
+// }
+// // Inner function for the Sellmeier equation to provide the refractive indices
+// // current equation form:
+// // n^2 = a[0] //background (high freq) contribution
+// //       + four resonances, purely real contribution
+// //       + parametrized low-frequency correction
+// //       + 2 complex-valued Lorenzian contribution
+// // inputs:
+// // a: 22 component array of the coefficients
+// // ls: lambda^2 (microns^2)
+// // omega: frequency (rad/s)
+// // ii: sqrt(-1)
+// // kL: 3183.9 i.e. (e * e / (epsilon_o * m_e)
+// template <typename real_t>
+// std::complex<real_t>
+// sellmeierFunc(real_t ls, const real_t omega, const real_t *a,
+//               const int eqn, const bool takeSqrt = true) {
+//
+//   const real_t omega2 = omega * omega;
+//   real_t realPart;
+//   std::complex<real_t> compPart;
+//   switch (eqn) {
+//   case 0:
+//     [[unlikely]]
+//     if (ls == -a[3] || ls == -a[6] || ls == -a[9] || ls == -a[12])
+//       return std::complex<real_t>{};
+//     realPart = a[0] + (a[1] + a[2] * ls) / (ls + a[3]) +
+//                (a[4] + a[5] * ls) / (ls + a[6]) +
+//                (a[7] + a[8] * ls) / (ls + a[9]) +
+//                (a[10] + a[11] * ls) / (ls + a[12]) + a[13] * ls +
+//                a[14] * ls * ls + a[15] * ls * ls * ls;
+//     compPart = kLorentzian<real_t>() * a[16] /
+//                    std::complex<real_t>(a[17] - omega2, a[18] * omega) +
+//                kLorentzian<real_t>() * a[19] /
+//                    std::complex<real_t>(a[20] - omega2, a[21] * omega);
+//     return takeSqrt ? std::sqrt(maxN(realPart, 0.9f) + compPart)
+//                     : maxN(realPart, 0.9f) + compPart;
+//   case 1:
+//     // up to 7 Lorentzian lines
+//     compPart = a[1] / std::complex<real_t>(a[2] - omega2, a[3] * omega) +
+//                a[4] / std::complex<real_t>(a[5] - omega2, a[6] * omega) +
+//                a[7] / std::complex<real_t>(a[8] - omega2, a[9] * omega) +
+//                a[10] / std::complex<real_t>(a[11] - omega2, a[12] * omega) +
+//                a[13] / std::complex<real_t>(a[14] - omega2, a[15] * omega) +
+//                a[16] / std::complex<real_t>(a[17] - omega2, a[18] * omega) +
+//                a[19] / std::complex<real_t>(a[20] - omega2, a[21] * omega);
+//     compPart *= kLorentzian<real_t>();
+//     compPart += a[0];
+//     return takeSqrt ? std::complex<real_t>(
+//                           (std::sqrt(compPart)).real(),
+//                           -std::abs((std::sqrt(compPart)).imag()))
+//                     : compPart;
+//   case 2: {
+//     // Up to 7 complex Gaussian functions
+//     // the real part is the Hilbert transform of the Gaussian, th
+//     real_t scaledF;
+//     compPart = std::complex<real_t>(a[0], 0.0f);
+//     for (int i = 0; i < 7; ++i) {
+//       if (a[3 * i + 1] != 0.0f) {
+//         scaledF = (omega - a[1 + 3 * i]) / (sqrtTwo<real_t>() * a[2 + 3 * i]);
+//         compPart +=
+//             a[3 + 3 * i] *
+//             std::complex<real_t>(-invSqrtPi<real_t>() * deviceDawson(scaledF),
+//                           -std::exp(-scaledF * scaledF));
+//       }
+//     }
+//     // always select branch with imaginary part < 0
+//     return takeSqrt ? std::complex<real_t>(
+//                           (std::sqrt(compPart)).real(),
+//                           -std::abs((std::sqrt(compPart)).imag()))
+//                     : compPart;
+//   }
+//   case 100: {
+//     [[unlikely]] if (ls == -a[3] || ls == -a[6] || ls == -a[9] || ls == -a[12])
+//       return std::complex<real_t>{};
+//   }
+//     realPart = a[0] + (a[1] + a[2] * ls) / (ls + a[3]) +
+//                (a[4] + a[5] * ls) / (ls + a[6]) +
+//                (a[7] + a[8] * ls) / (ls + a[9]) +
+//                (a[10] + a[11] * ls) / (ls + a[12]) + a[13] * ls +
+//                a[14] * ls * ls + a[15] * ls * ls * ls;
+//     //"real-valued equation has no business being < 1" - causality
+//     return takeSqrt
+//                ? std::complex<real_t>(std::sqrt(maxN(realPart, 0.9f)), 0.0f)
+//                : maxN(realPart, 0.9f);
+//   default:
+//     return cOne<std::complex<real_t>>();
+//   }
+//   return cOne<std::complex<real_t>>();
+// }
+//
+// template <typename real_t>
+// real_t square(const real_t x) { return x * x; }
+//
+// // Sellmeier equation for refractive indices
+// template <typename real_t>
+// static real_t
+// sellmeierDevice(std::complex<real_t> *ne, std::complex<real_t> *no, const real_t *a,
+//                 const real_t f, const real_t theta, const real_t phi,
+//                 const int type, const int eqn, const bool takeSqrt = true) {
+//
+//   if (f == 0.0f) {
+//     *ne = cOne<std::complex<real_t>>();
+//     *no = cOne<std::complex<real_t>>();
+//     return real_t{};
+//   } // exit immediately for f=0
+//   real_t ls = 2.99792458e14f / f; // wavelength in microns
+//   ls *= ls;                         // only wavelength^2 is ever used
+//   const real_t omega = twoPi<real_t>() * maxN(f, -f);
+//
+//   // option 0: isotropic
+//   if (type == 0) {
+//     *ne = sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, a, eqn, takeSqrt);
+//     *no = *ne;
+//     return real_t{};
+//   }
+//
+//   // option 1: uniaxial
+//   else if (type == 1) {
+//     std::complex<real_t> na =
+//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, a, eqn, false);
+//     std::complex<real_t> nb =
+//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, &a[22], eqn, false);
+//
+//     real_t cosT = std::cos(theta);
+//     cosT *= cosT;
+//     real_t sinT = std::sin(theta);
+//     sinT *= sinT;
+//     if (takeSqrt) {
+//       *no = std::sqrt(na);
+//       *ne = std::sqrt((na * nb) / (nb * cosT + na * sinT));
+//     } else {
+//       *no = na;
+//       *ne = (na * nb) / (nb * cosT + na * sinT);
+//     }
+//     return real_t{};
+//   }
+//   // option 2: biaxial
+//   else {
+//     std::complex<real_t> na =
+//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, a, eqn, false);
+//     std::complex<real_t> nb =
+//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, &a[22], eqn, false);
+//     std::complex<real_t> nc =
+//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, &a[44], eqn, false);
+//     real_t cp = std::cos(phi);
+//     real_t sp = std::sin(phi);
+//     real_t ct = std::cos(theta);
+//     real_t st = std::sin(theta);
+//
+//     real_t d = (na.real() == nb.real())
+//                      ? real_t{}
+//                      : 0.5f * std::atan(
+//                                   std::sin(2 * phi) * ct /
+//                                   (((1.0f / nb.real() - 1.0f / nc.real()) /
+//                                     (1.0f / na.real() - 1.0f / nb.real())) *
+//                                        st * st -
+//                                    cp * cp * ct * ct + sp * sp));
+//     real_t cd = std::cos(d);
+//     real_t sd = std::sin(d);
+//
+//     std::complex<real_t> nTop = na * nb * nc;
+//
+//     *ne = nTop / (na * nb * st * st * cd * cd +
+//                   na * nc * square(sd * cp + sp * cd * ct) +
+//                   nb * nc * square(sd * sp - cd * cp * ct));
+//
+//     *no = nTop / (na * nb * st * st * sd * sd +
+//                   na * nc * square(sd * sp * ct - cd * cp) +
+//                   nb * nc * square(sd * cp * ct + sp * cd));
+//
+//     if (takeSqrt) {
+//       *ne = std::sqrt(*ne);
+//       *no = std::sqrt(*no);
+//     }
+//     return d;
+//   }
+// }
 
 template <std::floating_point F>
 struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
@@ -19,22 +295,24 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
   std::complex<F>* propagation_const;
   std::complex<F>* polarization_const;
   std::complex<F>* chi_linear;
-  void operator()(const vpp::Index3D& index) const {
+  void main(const vpp::Index3D& index) const {
     const int64_t j = index.y;       // spatial coordinate
     const int64_t k = index.x+1; // temporal
                                                            // coordinate
     const int64_t i = k + j * grid[0].n_freq;
 
     // frequency being resolved by current thread
-    const F f = k * grid->frequency_step;
+    const F f = k * grid[0].frequency_step;
 
     // transverse wavevector being resolved
     const F dk =
-        j * grid->dk_x -
+        j * grid[0].dk_x -
         (j >= (grid[0].n_space_x / 2)) *
             (grid[0].dk_x * grid[0].n_space_x); // frequency grid in transverse direction
-    std::complex<F> ne, no;
-    F d = find_crystal_index(grid, index, &ne, &no);
+    std::complex<F> ne(1.0f, 0.0f);
+    std::complex<F> no(1.0f, 0.0f); //FIXME: actually calculate n
+    //F d = find_crystal_index(grid, index, &ne, &no);
+    F d = 0.0f;
     if (grid[0].crystal_axes == 2 && i < grid[0].n_grid_complex)
       biaxial_delta[i] = d;
     // if the refractive index was returned weird,
@@ -72,9 +350,9 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
     if (kz1.real() > 0.0f && kz2.real() > 0.0f && !complex_isnan(k0) &&
         !complex_isnan(kz1) && !complex_isnan(kz2)) {
       propagation_const[i] =
-          fourierPropagator(ke, dk, F{}, k0.real(), 0.5f * grid[0].dz);
+          fourier_propagator(ke, dk, F{}, k0.real(), 0.5f * grid[0].dz);
       propagation_const[i + grid[0].n_grid_complex] =
-          fourierPropagator(ko, dk, F{}, k0.real(), 0.5f * grid[0].dz);
+          fourier_propagator(ko, dk, F{}, k0.real(), 0.5f * grid[0].dz);
       polarization_const[i] =
           std::pow(chi_linear[k] + 1.0f, (F)0.25f) * chi11 *
           (twoPi<F>() * twoPi<F>() * f * f) /
@@ -90,10 +368,10 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
       polarization_const[i + grid[0].n_grid_complex] = {};
     }
 
-    if (isComplexNaN(propagation_const[i]) ||
-        isComplexNaN(propagation_const[i + grid[0].n_grid_complex]) ||
-        isComplexNaN(polarization_const[i]) ||
-        isComplexNaN(polarization_const[i + grid[0].n_grid_complex])) {
+    if (complex_isnan(propagation_const[i]) ||
+        complex_isnan(propagation_const[i + grid[0].n_grid_complex]) ||
+        complex_isnan(polarization_const[i]) ||
+        complex_isnan(polarization_const[i + grid[0].n_grid_complex])) {
       propagation_const[i] = {};
       propagation_const[i + grid[0].n_grid_complex] = {};
       polarization_const[i] = {};
@@ -101,10 +379,10 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
     }
   }
 };
+template struct PrepareCartesianGrids<float>;
 
-
-template <std::floating_point F, vpp::Device Device>
-void prepare_grids(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation){
+template <std::floating_point F>
+void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& allocation){
     if(allocation.grid.is_3d){
 
     }
@@ -112,7 +390,13 @@ void prepare_grids(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation)
 
     }
     else{
-
+        device.launch_kernel<64>(PrepareCartesianGrids<F>{
+            .grid=allocation.grid_device. template as<GridDescription<F>>(),
+            .biaxial_delta=allocation.biaxial_delta. template as<std::complex<F>>(),
+            .propagation_const=allocation.propagation_const. template as<std::complex<F>>(),
+            .polarization_const=allocation.polarization_const. template as<std::complex<F>>(),
+            .chi_linear=allocation.chi_linear. template as<std::complex<F>>()},
+        allocation.grid.n_grid_real/128);
     }
 }
 

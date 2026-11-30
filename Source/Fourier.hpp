@@ -3,7 +3,6 @@
 #include "pocketfft_hdronly.h"
 #include <cstddef>
 #include <vpp/vpp.hpp>
-#include <iostream>
 #include <concepts>
 enum class FourierKind{R2C,C2C};
 
@@ -172,9 +171,6 @@ struct VulkanFourier : public FourierBase<VulkanFourier<F>, F>{
                 uint64_t dim = 1;
                 if(size_y>1) dim = 2;
                 if(size_z>1) dim = 3; //I'm assuming size_y != 1
-                std::cout << "dim: " << dim << '\n';
-                std::cout << "buffer_size: " << buffer_size << '\n';
-                std::cout << "buffer_size_out: " << result_buffer_size << '\n';
                 configuration.physicalDevice = &vk_physical_device;
                 configuration.device = &vk_device;
                 configuration.queue = &vk_queue;
@@ -191,7 +187,6 @@ struct VulkanFourier : public FourierBase<VulkanFourier<F>, F>{
                 configuration.doublePrecision = sizeof(F) == 8 ? 1 : 0;
                 configuration.isInputFormatted=1;
                 VkFFTResult result = initializeVkFFT(&app, configuration);
-                std::cout << "create result: " << getVkFFTErrorString(result) << '\n';
             }
     void forward_impl(void* in, void* out){
         VkFFTLaunchParams launch{};
@@ -199,7 +194,6 @@ struct VulkanFourier : public FourierBase<VulkanFourier<F>, F>{
         launch.buffer = reinterpret_cast<VkBuffer*>(out);
         launch.commandBuffer = device.get_raw_active_command_buffer();
         VkFFTResult result = VkFFTAppend(&app,-1,&launch);
-        std::cout << "append result: " << getVkFFTErrorString(result) << '\n';
     }
     void backward_impl(void* in, void* out){
         VkFFTLaunchParams launch{};
@@ -207,6 +201,5 @@ struct VulkanFourier : public FourierBase<VulkanFourier<F>, F>{
         launch.buffer = reinterpret_cast<VkBuffer*>(out);
         launch.commandBuffer = device.get_raw_active_command_buffer();
         VkFFTResult result = VkFFTAppend(&app,1,&launch);
-        std::cout << "append result: " << getVkFFTErrorString(result) << '\n';
     }
 };
