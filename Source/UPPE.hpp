@@ -7,14 +7,24 @@
 #include <vpp/buffer_vulkan.hpp>
 
 template <std::floating_point F, vpp::Device Device>
+void prepare_grids(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation){
+
+}
+
+template <std::floating_point F, vpp::Device Device>
+void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation){
+
+}
+
+template <std::floating_point F, vpp::Device Device>
 uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
     std::println("Got grid description: n_grid_real is {}", allocation.grid.n_grid_real);
     if (params.isFDTD) {
 		//return solveFDTD(d, sCPU, 5, 0, 1e-6, 1e-6);
 	}
 	//prepare the propagation arrays
-	//preparePropagationGrids(d);
-	//prepareElectricFieldArrays(d);
+	prepare_grids(device, allocation);
+	prepare_fields(device, allocation);
 
 	//canary pointer was here - better way?
 

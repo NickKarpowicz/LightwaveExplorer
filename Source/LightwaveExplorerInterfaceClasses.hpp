@@ -124,6 +124,7 @@ struct GridDescription{
     PlasmaParameters<T> plasma_params = {}; //[dt^2 * e^2/m * nonlinearAbsorptionStrength, gamma]
     T chi2_tensor[18] = { 0 };
     T chi3_tensor[81] = { 0 };
+    T reference_frequencies[7] = { 0 };
     T rotation_forward[9] = { 0 };
     T rotation_backward[9] = { 0 };
     NonlinearPropertyFlags nonlinear_switches{};
@@ -514,6 +515,10 @@ public:
         for (int j = 0; j < 18; ++j) {
             result.chi2_tensor[j] = static_cast<F>(2e-12 * chi2Tensor[j]); //go from d in pm/V to chi2 in m/V
             if (j > 8) result.chi2_tensor[j] *= 2.0; //multiply cross-terms by 2 for consistency with convention
+        }
+
+        for (int j = 0; j < 7; j++){
+            result.reference_frequencies[j] = crystalDatabase[materialIndex].nonlinearReferenceFrequencies[j];
         }
 
         result.nonlinear_switches = nonlinearSwitches;
