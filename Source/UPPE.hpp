@@ -291,15 +291,14 @@ fourier_propagator(const std::complex<real_t> k, const real_t dk1, const real_t 
 template <std::floating_point F>
 struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
   const GridDescription<F>* grid;
-  std::complex<F>* biaxial_delta;
+  F* biaxial_delta;
   std::complex<F>* propagation_const;
   std::complex<F>* polarization_const;
   std::complex<F>* chi_linear;
   void main(const vpp::Index3D& index) const {
-    const int64_t j = index.y;       // spatial coordinate
-    const int64_t k = index.x+1; // temporal
-                                                           // coordinate
-    const int64_t i = k + j * grid[0].n_freq;
+    const uint32_t j = index.y;       // spatial coordinate
+    const uint32_t k = index.x+1; // temporal                          // coordinate
+    const uint32_t i = k + j * grid[0].n_freq;
 
     // frequency being resolved by current thread
     const F f = k * grid[0].frequency_step;
@@ -309,8 +308,8 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
         j * grid[0].dk_x -
         (j >= (grid[0].n_space_x / 2)) *
             (grid[0].dk_x * grid[0].n_space_x); // frequency grid in transverse direction
-    std::complex<F> ne(1.0f, 0.0f);
-    std::complex<F> no(1.0f, 0.0f); //FIXME: actually calculate n
+    std::complex<F> n_ext(1.0f, 0.0f);
+    std::complex<F> n_ord(1.0f, 0.0f); //FIXME: actually calculate n
     //F d = find_crystal_index(grid, index, &ne, &no);
     F d = 0.0f;
     if (grid[0].crystal_axes == 2 && i < grid[0].n_grid_complex)
@@ -318,8 +317,8 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
     // if the refractive index was returned weird,
     // then the index isn't valid, so set the propagator to zero for that
     // frequency
-    if (std::min(ne.real(), no.real()) < 0.9f || complex_isnan(ne) ||
-        complex_isnan(no)) {
+    if (n_ext.real() < 0.9f || n_ord.real() < 0.9f || complex_isnan(n_ext) ||
+        complex_isnan(n_ord)) {
       propagation_const[i] = {};
       propagation_const[i + grid[0].n_grid_complex] = {};
       polarization_const[i] = {};
@@ -329,8 +328,8 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
 
     const std::complex<F> k0 = std::complex<F>(
         twoPi<F>() * grid[0].n0.real() * f / lightC<F>(), 0.0f);
-    const std::complex<F> ke = twoPi<F>() * ne * f / lightC<F>();
-    const std::complex<F> ko = twoPi<F>() * no * f / lightC<F>();
+    const std::complex<F> ke = twoPi<F>() * n_ext * f / lightC<F>();
+    const std::complex<F> ko = twoPi<F>() * n_ord * f / lightC<F>();
 
     // chi11 factor, also multiplied by -sqrt(-1)!
     const std::complex<F> chi11 = (grid[0].uses_millers_rule)
@@ -392,7 +391,7 @@ void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& 
     else{
         device.launch_kernel<64>(PrepareCartesianGrids<F>{
             .grid=allocation.grid_device. template as<GridDescription<F>>(),
-            .biaxial_delta=allocation.biaxial_delta. template as<std::complex<F>>(),
+            .biaxial_delta=allocation.biaxial_delta. template as<F>(),
             .propagation_const=allocation.propagation_const. template as<std::complex<F>>(),
             .polarization_const=allocation.polarization_const. template as<std::complex<F>>(),
             .chi_linear=allocation.chi_linear. template as<std::complex<F>>()},
