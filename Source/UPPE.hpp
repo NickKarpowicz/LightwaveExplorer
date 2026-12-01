@@ -319,15 +319,15 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
     // frequency
     if (n_ext.real() < 0.9f || n_ord.real() < 0.9f || complex_isnan(n_ext) ||
         complex_isnan(n_ord)) {
-      propagation_const[i] = {};
-      propagation_const[i + grid[0].n_grid_complex] = {};
+      propagation_const[i] = 0.0f;
+      propagation_const[uint64_t(i + grid[0].n_grid_complex)] = {};
       polarization_const[i] = {};
       polarization_const[i + grid[0].n_grid_complex] = {};
       return;
     }
 
-    const std::complex<F> k0 = std::complex<F>(
-        twoPi<F>() * grid[0].n0.real() * f / lightC<F>(), 0.0f);
+    const std::complex<F> k0 = std::complex<F>(twoPi<F>()
+        * grid[0].n0.real() * f / lightC<F>(), 0.0f);
     const std::complex<F> ke = twoPi<F>() * n_ext * f / lightC<F>();
     const std::complex<F> ko = twoPi<F>() * n_ord * f / lightC<F>();
 
