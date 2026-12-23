@@ -21,6 +21,8 @@ if(LWE_VULKAN)
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Source/ExternalLibraries)
     include_directories(
       ${CMAKE_CURRENT_SOURCE_DIR}/Source/ExternalLibraries/vkFFT)
+    include_directories(
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source)
 
     if(TARGET glslang::glslang)
       get_target_property(

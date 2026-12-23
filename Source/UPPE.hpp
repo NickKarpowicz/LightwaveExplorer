@@ -288,6 +288,253 @@ fourier_propagator(const std::complex<real_t> k, const real_t dk1, const real_t 
 //   }
 // }
 
+template <std::floating_point deviceFP>
+deviceFP find_crystal_index(
+    const GridDescription<deviceFP>& grid,
+    const deviceFP *sellmeierCoefficients, const int64_t i, std::complex<deviceFP>& n1,
+    std::complex<deviceFP>& n2) {
+
+  int64_t h = 1 + i % (grid.n_freq - 1);
+  int64_t col = i / (grid.n_freq - 1);
+  int64_t k = col / grid.n_space_x;
+  int64_t j = col - k * grid.n_space_x;
+
+  deviceFP f = grid.frequency_step * h;
+  deviceFP kx1 =
+      (lightC<deviceFP>() / (twoPi<deviceFP>() * f)) *
+      (j * grid.dk1 - (j >= (grid.n_space_x / 2)) * (grid.dk_x * grid.n_space_x));
+  deviceFP ky1 = grid.is_3d ? (lightC<deviceFP>() / (twoPi<deviceFP>() * f)) *
+                                 (k * grid.dk_y - (k >= (grid.n_space_y / 2)) *
+                                                     (grid.dk_y * grid.n_space_y))
+                           : deviceFP{};
+  // alpha is deviation from crystal Theta (x2 polarizations)
+  // beta is deviation from crystal Phi
+  //
+  std::complex<deviceFP> n[4][2]{};
+  std::complex<deviceFP> nW = std::complex<deviceFP>{};
+  sellmeierDevice(n[0][0], n[0][1], sellmeierCoefficients, f,
+                  grid.crystal_theta, grid.crystal_phi, grid.crystal_axes,
+                  grid.sellmeier_type);
+  if (grid.crystal_axes == 0) {
+    n1 = n[0][0];
+    n2 = n[0][1];
+    return deviceFP{};
+  }
+
+  deviceFP gradient[2][2]{};
+  deviceFP alpha[2] = {std::asin(kx1 / n[0][0].real()),
+                       std::asin(kx1 / n[0][1].real())};
+  deviceFP beta[2] = {std::asin(ky1 / n[0][0].real()),
+                      std::asin(ky1 / n[0][1].real())};
+
+  deviceFP gradientStep = 1.0e-6f;
+  deviceFP gradientFactor = 0.5f / gradientStep;
+  int it = 0;
+  int maxiter = 64;
+  deviceFP gradientTol = 1e-3f;
+  // emperical testing:
+  //  converges to double precision limit in two iterations for BBO
+  //  converges in 32 iterations in BiBO
+
+  deviceFP errArray[4][2]{};
+  if (grid.crystal_axes == 1) {
+    maxiter = 64;
+    sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0] + gradientStep,
+                    grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
+    sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0] - gradientStep,
+                    grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
+    if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
+      n1 = std::complex<deviceFP>{};
+      n2 = std::complex<deviceFP>{};
+      return deviceFP{};
+    }
+    errArray[0][0] =
+        std::sin(alpha[0] + gradientStep) * n[0][0].real() - kx1;
+    errArray[1][0] =
+        std::sin(alpha[0] - gradientStep) * n[1][0].real() - kx1;
+    gradient[0][0] = gradientFactor * (errArray[0][0] - errArray[1][0]);
+
+    for (it = 0; it < maxiter; ++it) {
+      if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
+        *n1 = std::complex<deviceFP>{};
+        *n2 = std::complex<deviceFP>{};
+        return deviceFP{};
+      }
+      if (std::abs(gradient[0][0]) > gradientTol) {
+        alpha[0] -= 0.5f * (errArray[0][0] + errArray[1][0]) / gradient[0][0];
+      } else {
+        break;
+      }
+
+      sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[0] + gradientStep,
+                      grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
+      sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[0] - gradientStep,
+                      grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
+      errArray[0][0] =
+          std::sin(alpha[0] + gradientStep) * n[0][0].real() - kx1;
+      errArray[1][0] =
+          std::sin(alpha[0] - gradientStep) * n[1][0].real() - kx1;
+      gradient[0][0] = gradientFactor * (errArray[0][0] - errArray[1][0]);
+    }
+    sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0], grid.crystal_phi,
+                    grid.crystal_axes, grid.sellmeier_type);
+    sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[1], grid.crystal_phi,
+                    grid.crystal_axes, grid.sellmeier_type);
+    *n1 = n[0][0];
+    *n2 = n[1][1];
+    return deviceFP{};
+  }
+
+  if (grid.crystal_axes == 2) {
+    sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0] + gradientStep,
+                    grid.crystal_phi + beta[0], grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0] - gradientStep,
+                    grid.crystal_phi + beta[0], grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(n[2][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0],
+                    grid.crystal_phi + beta[0] + gradientStep, grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(n[3][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[0],
+                    grid.crystal_phi + beta[0] - gradientStep, grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(nW, n[0][1], sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[1] + gradientStep,
+                    grid.crystal_phi + beta[1], grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[1] - gradientStep,
+                    grid.crystal_phi + beta[1], grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(nW, n[2][1], sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[1],
+                    grid.crystal_phi + beta[1] + gradientStep, grid.crystal_axes,
+                    grid.sellmeier_type);
+    sellmeierDevice(nW, n[3][1], sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[1],
+                    grid.crystal_phi + beta[1] - gradientStep, grid.crystal_axes,
+                    grid.sellmeier_type);
+    if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
+      n1 = n[0][0];
+      n2 = n[0][1];
+      return deviceFP{};
+    }
+    errArray[0][0] =
+        std::sin(alpha[0] + gradientStep) * n[0][0].real() - kx1;
+    errArray[1][0] =
+        std::sin(alpha[0] - gradientStep) * n[1][0].real() - kx1;
+    errArray[2][0] =
+        std::sin(beta[0] + gradientStep) * n[2][0].real() - ky1;
+    errArray[3][0] =
+        std::sin(beta[0] - gradientStep) * n[3][0].real() - ky1;
+    errArray[0][1] =
+        std::sin(alpha[1] + gradientStep) * n[0][1].real() - kx1;
+    errArray[1][1] =
+        std::sin(alpha[1] - gradientStep) * n[1][1].real() - kx1;
+    errArray[2][1] =
+        std::sin(beta[1] + gradientStep) * n[2][1].real() - ky1;
+    errArray[3][1] =
+        std::sin(beta[1] - gradientStep) * n[3][1].real() - ky1;
+    gradient[0][0] = gradientFactor * (errArray[0][0] - errArray[1][0]);
+    gradient[1][0] = gradientFactor * (errArray[2][0] - errArray[3][0]);
+    gradient[0][1] = gradientFactor * (errArray[0][1] - errArray[1][1]);
+    gradient[1][1] = gradientFactor * (errArray[2][1] - errArray[3][1]);
+
+    for (it = 0; it < maxiter; ++it) {
+      if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
+        *n1 = std::complex<deviceFP>{};
+        *n2 = std::complex<deviceFP>{};
+        return deviceFP{};
+      }
+      if (std::abs(gradient[0][0]) > 1e-2f)
+        alpha[0] -= 0.25f * (errArray[0][0] + errArray[1][0]) / gradient[0][0];
+      if (std::abs(gradient[1][0]) > 1e-2f)
+        beta[0] -= 0.25f * (errArray[2][0] + errArray[3][0]) / gradient[1][0];
+      if (std::abs(gradient[0][1]) > 1e-2f)
+        alpha[1] -= 0.25f * (errArray[0][1] + errArray[1][1]) / gradient[0][1];
+      if (std::abs(gradient[1][1]) > 1e-2f)
+        beta[1] -= 0.25f * (errArray[2][1] + errArray[3][1]) / gradient[1][1];
+
+      if (maxN(maxN(std::abs(gradient[0][0]),
+                    std::abs(gradient[1][0])),
+               maxN(std::abs(gradient[0][1]),
+                    std::abs(gradient[1][1]))) < gradientTol)
+        break;
+      sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[0] + gradientStep,
+                      grid.crystal_phi + beta[0], grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[0] - gradientStep,
+                      grid.crystal_phi + beta[0], grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(n[2][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[0],
+                      grid.crystal_phi + beta[0] + gradientStep, grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(n[3][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[0],
+                      grid.crystal_phi + beta[0] - gradientStep, grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(nW, n[0][1], sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[1] + gradientStep,
+                      grid.crystal_phi + beta[1], grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[1] - gradientStep,
+                      grid.crystal_phi + beta[1], grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(nW, n[2][1], sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[1],
+                      grid.crystal_phi + beta[1] + gradientStep, grid.crystal_axes,
+                      grid.sellmeier_type);
+      sellmeierDevice(nW, n[3][1], sellmeierCoefficients, f,
+                      grid.crystal_theta + alpha[1],
+                      grid.crystal_phi + beta[1] - gradientStep, grid.crystal_axes,
+                      grid.sellmeier_type);
+      errArray[0][0] =
+          std::sin(alpha[0] + gradientStep) * n[0][0].real() - kx1;
+      errArray[1][0] =
+          std::sin(alpha[0] - gradientStep) * n[1][0].real() - kx1;
+      errArray[2][0] =
+          std::sin(beta[0] + gradientStep) * n[2][0].real() - ky1;
+      errArray[3][0] =
+          std::sin(beta[0] - gradientStep) * n[3][0].real() - ky1;
+      errArray[0][1] =
+          std::sin(alpha[1] + gradientStep) * n[0][1].real() - kx1;
+      errArray[1][1] =
+          std::sin(alpha[1] - gradientStep) * n[1][1].real() - kx1;
+      errArray[2][1] =
+          std::sin(beta[1] + gradientStep) * n[2][1].real() - ky1;
+      errArray[3][1] =
+          std::sin(beta[1] - gradientStep) * n[3][1].real() - ky1;
+      gradient[0][0] = gradientFactor * (errArray[0][0] - errArray[1][0]);
+      gradient[1][0] = gradientFactor * (errArray[2][0] - errArray[3][0]);
+      gradient[0][1] = gradientFactor * (errArray[0][1] - errArray[1][1]);
+      gradient[1][1] = gradientFactor * (errArray[2][1] - errArray[3][1]);
+    }
+    deviceFP d = sellmeierDevice(
+        n[0][0], nW, sellmeierCoefficients, f, grid.crystal_theta + alpha[0],
+        grid.crystal_phi + beta[0], grid.crystal_axes, grid.sellmeier_type);
+    sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                    grid.crystal_theta + alpha[1], grid.crystal_phi + beta[1],
+                    grid.crystal_axes, grid.sellmeier_type);
+    n1 = n[0][0];
+    n2 = n[1][1];
+    return d;
+  }
+  return deviceFP{};
+}
 template <std::floating_point F>
 struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
   const GridDescription<F>* grid;
@@ -310,7 +557,7 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
             (grid[0].dk_x * grid[0].n_space_x); // frequency grid in transverse direction
     std::complex<F> n_ext(1.0f, 0.0f);
     std::complex<F> n_ord(1.0f, 0.0f); //FIXME: actually calculate n
-    //F d = find_crystal_index(grid, index, &ne, &no);
+    //F d = find_crystal_index(grid, index, ne, no);
     F d = 0.0f;
     if (grid[0].crystal_axes == 2 && i < grid[0].n_grid_complex)
       biaxial_delta[i] = d;
@@ -432,7 +679,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	}
 	if (params.isInFittingMode && !params.isInSequence) params.progressCounter->fetch_add(1u);
 
-	if(params.axesNumber==2){
+	if(params.crystal_axes==2){
 		// d.deviceLaunch(
 		// 	d.s->Nblock / 2,
 		// 	d.s->Nthread,
