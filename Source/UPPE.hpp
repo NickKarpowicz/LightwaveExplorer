@@ -43,255 +43,259 @@ fourier_propagator(const std::complex<real_t> k, const real_t dk1, const real_t 
     return std::complex<real_t>(0.0f,0.0f);
   return std::exp(kz);
 }
-//
-// // give the Dawson function value at x
-// // used for Gaussian-based "Sellmeier" equation,
-// //  as it is the Hilbert transform of the Gaussian function
-// //  (susceptibility obeys Kramers-Kronig relations)
-// // based on Rybicki G.B., Computers in Physics, 3,85-87 (1989)
-// // this is the simplest implementation of the formula he provides,
-// //  he also suggests speed improvements in case
-// // evaluation of this becomes a bottleneck
-// // macro for the two versions because I don't want to lose precision in the
-// // double version but Intel Xe graphics need the constants as floats, and CUDA
-// // doesn't work with the
-// //[[maybe_unused]] attribute... and I don't like compiler warnings.
-// [[maybe_unused]] static float deviceDawson(const float x) {
-//
-//   // parameters determining accuracy (higher n, smaller h -> more accurate but
-//   // slower)
-//   const int n = 15;
-//   const float h = 0.3f;
-//
-//   // series expansion for small x
-//   if (std::abs(x) < 0.2f) {
-//     const float x2 = x * x;
-//     const float x4 = x2 * x2;
-//     return x * (1.0f - 2.0f * x2 / 3.0f + 4.0f * x4 / 15.0f -
-//                 8.0f * x2 * x4 / 105.0f + (16.0f / 945.0f) * x4 * x4 -
-//                 (32.0f / 10395.0f) * x4 * x4 * x2);
-//   }
-//
-//   const int n0 = 2 * (int)(round(0.5f * x / h));
-//   const float x0 = h * n0;
-//   const float xp = x - x0;
-//   float d = 0.0f;
-//   for (int i = -n; i < n; i++) {
-//     if (i % 2 != 0) {
-//       d += std::exp(-(xp - i * h) * (xp - i * h)) / (i + n0);
-//     }
-//   }
-//   return invSqrtPi<float>() * d;
-// }
-//
-// [[maybe_unused]] static double deviceDawson(const double x) {
-//
-//   // parameters determining accuracy (higher n, smaller h -> more accurate but
-//   // slower)
-//   const int n = 15;
-//   const double h = 0.3;
-//
-//   // series expansion for small x
-//   if (std::abs(x) < 0.2) {
-//     const double x2 = x * x;
-//     const double x4 = x2 * x2;
-//     return x * (1.0 - 2.0 * x2 / 3.0 + 4.0 * x4 / 15.0 - 8.0 * x2 * x4 / 105.0 +
-//                 (16.0 / 945) * x4 * x4 - (32.0 / 10395) * x4 * x4 * x2);
-//   }
-//
-//   const int n0 = 2 * (int)(round(0.5 * x / h));
-//   const double x0 = h * n0;
-//   const double xp = x - x0;
-//   double d = 0.0;
-//   for (int i = -n; i < n; i++) {
-//     if (i % 2 != 0) {
-//       d += std::exp(-(xp - i * h) * (xp - i * h)) / (i + n0);
-//     }
-//   }
-//   return invSqrtPi<double>() * d;
-// }
-// // Inner function for the Sellmeier equation to provide the refractive indices
-// // current equation form:
-// // n^2 = a[0] //background (high freq) contribution
-// //       + four resonances, purely real contribution
-// //       + parametrized low-frequency correction
-// //       + 2 complex-valued Lorenzian contribution
-// // inputs:
-// // a: 22 component array of the coefficients
-// // ls: lambda^2 (microns^2)
-// // omega: frequency (rad/s)
-// // ii: sqrt(-1)
-// // kL: 3183.9 i.e. (e * e / (epsilon_o * m_e)
-// template <typename real_t>
-// std::complex<real_t>
-// sellmeierFunc(real_t ls, const real_t omega, const real_t *a,
-//               const int eqn, const bool takeSqrt = true) {
-//
-//   const real_t omega2 = omega * omega;
-//   real_t realPart;
-//   std::complex<real_t> compPart;
-//   switch (eqn) {
-//   case 0:
-//     [[unlikely]]
-//     if (ls == -a[3] || ls == -a[6] || ls == -a[9] || ls == -a[12])
-//       return std::complex<real_t>{};
-//     realPart = a[0] + (a[1] + a[2] * ls) / (ls + a[3]) +
-//                (a[4] + a[5] * ls) / (ls + a[6]) +
-//                (a[7] + a[8] * ls) / (ls + a[9]) +
-//                (a[10] + a[11] * ls) / (ls + a[12]) + a[13] * ls +
-//                a[14] * ls * ls + a[15] * ls * ls * ls;
-//     compPart = kLorentzian<real_t>() * a[16] /
-//                    std::complex<real_t>(a[17] - omega2, a[18] * omega) +
-//                kLorentzian<real_t>() * a[19] /
-//                    std::complex<real_t>(a[20] - omega2, a[21] * omega);
-//     return takeSqrt ? std::sqrt(maxN(realPart, 0.9f) + compPart)
-//                     : maxN(realPart, 0.9f) + compPart;
-//   case 1:
-//     // up to 7 Lorentzian lines
-//     compPart = a[1] / std::complex<real_t>(a[2] - omega2, a[3] * omega) +
-//                a[4] / std::complex<real_t>(a[5] - omega2, a[6] * omega) +
-//                a[7] / std::complex<real_t>(a[8] - omega2, a[9] * omega) +
-//                a[10] / std::complex<real_t>(a[11] - omega2, a[12] * omega) +
-//                a[13] / std::complex<real_t>(a[14] - omega2, a[15] * omega) +
-//                a[16] / std::complex<real_t>(a[17] - omega2, a[18] * omega) +
-//                a[19] / std::complex<real_t>(a[20] - omega2, a[21] * omega);
-//     compPart *= kLorentzian<real_t>();
-//     compPart += a[0];
-//     return takeSqrt ? std::complex<real_t>(
-//                           (std::sqrt(compPart)).real(),
-//                           -std::abs((std::sqrt(compPart)).imag()))
-//                     : compPart;
-//   case 2: {
-//     // Up to 7 complex Gaussian functions
-//     // the real part is the Hilbert transform of the Gaussian, th
-//     real_t scaledF;
-//     compPart = std::complex<real_t>(a[0], 0.0f);
-//     for (int i = 0; i < 7; ++i) {
-//       if (a[3 * i + 1] != 0.0f) {
-//         scaledF = (omega - a[1 + 3 * i]) / (sqrtTwo<real_t>() * a[2 + 3 * i]);
-//         compPart +=
-//             a[3 + 3 * i] *
-//             std::complex<real_t>(-invSqrtPi<real_t>() * deviceDawson(scaledF),
-//                           -std::exp(-scaledF * scaledF));
-//       }
-//     }
-//     // always select branch with imaginary part < 0
-//     return takeSqrt ? std::complex<real_t>(
-//                           (std::sqrt(compPart)).real(),
-//                           -std::abs((std::sqrt(compPart)).imag()))
-//                     : compPart;
-//   }
-//   case 100: {
-//     [[unlikely]] if (ls == -a[3] || ls == -a[6] || ls == -a[9] || ls == -a[12])
-//       return std::complex<real_t>{};
-//   }
-//     realPart = a[0] + (a[1] + a[2] * ls) / (ls + a[3]) +
-//                (a[4] + a[5] * ls) / (ls + a[6]) +
-//                (a[7] + a[8] * ls) / (ls + a[9]) +
-//                (a[10] + a[11] * ls) / (ls + a[12]) + a[13] * ls +
-//                a[14] * ls * ls + a[15] * ls * ls * ls;
-//     //"real-valued equation has no business being < 1" - causality
-//     return takeSqrt
-//                ? std::complex<real_t>(std::sqrt(maxN(realPart, 0.9f)), 0.0f)
-//                : maxN(realPart, 0.9f);
-//   default:
-//     return cOne<std::complex<real_t>>();
-//   }
-//   return cOne<std::complex<real_t>>();
-// }
-//
-// template <typename real_t>
-// real_t square(const real_t x) { return x * x; }
-//
-// // Sellmeier equation for refractive indices
-// template <typename real_t>
-// static real_t
-// sellmeierDevice(std::complex<real_t> *ne, std::complex<real_t> *no, const real_t *a,
-//                 const real_t f, const real_t theta, const real_t phi,
-//                 const int type, const int eqn, const bool takeSqrt = true) {
-//
-//   if (f == 0.0f) {
-//     *ne = cOne<std::complex<real_t>>();
-//     *no = cOne<std::complex<real_t>>();
-//     return real_t{};
-//   } // exit immediately for f=0
-//   real_t ls = 2.99792458e14f / f; // wavelength in microns
-//   ls *= ls;                         // only wavelength^2 is ever used
-//   const real_t omega = twoPi<real_t>() * maxN(f, -f);
-//
-//   // option 0: isotropic
-//   if (type == 0) {
-//     *ne = sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, a, eqn, takeSqrt);
-//     *no = *ne;
-//     return real_t{};
-//   }
-//
-//   // option 1: uniaxial
-//   else if (type == 1) {
-//     std::complex<real_t> na =
-//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, a, eqn, false);
-//     std::complex<real_t> nb =
-//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, &a[22], eqn, false);
-//
-//     real_t cosT = std::cos(theta);
-//     cosT *= cosT;
-//     real_t sinT = std::sin(theta);
-//     sinT *= sinT;
-//     if (takeSqrt) {
-//       *no = std::sqrt(na);
-//       *ne = std::sqrt((na * nb) / (nb * cosT + na * sinT));
-//     } else {
-//       *no = na;
-//       *ne = (na * nb) / (nb * cosT + na * sinT);
-//     }
-//     return real_t{};
-//   }
-//   // option 2: biaxial
-//   else {
-//     std::complex<real_t> na =
-//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, a, eqn, false);
-//     std::complex<real_t> nb =
-//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, &a[22], eqn, false);
-//     std::complex<real_t> nc =
-//         sellmeierFunc<real_t, std::complex<real_t>>(ls, omega, &a[44], eqn, false);
-//     real_t cp = std::cos(phi);
-//     real_t sp = std::sin(phi);
-//     real_t ct = std::cos(theta);
-//     real_t st = std::sin(theta);
-//
-//     real_t d = (na.real() == nb.real())
-//                      ? real_t{}
-//                      : 0.5f * std::atan(
-//                                   std::sin(2 * phi) * ct /
-//                                   (((1.0f / nb.real() - 1.0f / nc.real()) /
-//                                     (1.0f / na.real() - 1.0f / nb.real())) *
-//                                        st * st -
-//                                    cp * cp * ct * ct + sp * sp));
-//     real_t cd = std::cos(d);
-//     real_t sd = std::sin(d);
-//
-//     std::complex<real_t> nTop = na * nb * nc;
-//
-//     *ne = nTop / (na * nb * st * st * cd * cd +
-//                   na * nc * square(sd * cp + sp * cd * ct) +
-//                   nb * nc * square(sd * sp - cd * cp * ct));
-//
-//     *no = nTop / (na * nb * st * st * sd * sd +
-//                   na * nc * square(sd * sp * ct - cd * cp) +
-//                   nb * nc * square(sd * cp * ct + sp * cd));
-//
-//     if (takeSqrt) {
-//       *ne = std::sqrt(*ne);
-//       *no = std::sqrt(*no);
-//     }
-//     return d;
-//   }
-// }
+
+// give the Dawson function value at x
+// used for Gaussian-based "Sellmeier" equation,
+//  as it is the Hilbert transform of the Gaussian function
+//  (susceptibility obeys Kramers-Kronig relations)
+// based on Rybicki G.B., Computers in Physics, 3,85-87 (1989)
+// this is the simplest implementation of the formula he provides,
+//  he also suggests speed improvements in case
+// evaluation of this becomes a bottleneck
+// macro for the two versions because I don't want to lose precision in the
+// double version but Intel Xe graphics need the constants as floats, and CUDA
+// doesn't work with the
+//[[maybe_unused]] attribute... and I don't like compiler warnings.
+[[maybe_unused]] static float deviceDawson(const float x) {
+
+  // parameters determining accuracy (higher n, smaller h -> more accurate but
+  // slower)
+  const int n = 15;
+  const float h = 0.3f;
+
+  // series expansion for small x
+  if (std::abs(x) < 0.2f) {
+    const float x2 = x * x;
+    const float x4 = x2 * x2;
+    return x * (1.0f - 2.0f * x2 / 3.0f + 4.0f * x4 / 15.0f -
+                8.0f * x2 * x4 / 105.0f + (16.0f / 945.0f) * x4 * x4 -
+                (32.0f / 10395.0f) * x4 * x4 * x2);
+  }
+
+  const int n0 = 2 * (int)(round(0.5f * x / h));
+  const float x0 = h * n0;
+  const float xp = x - x0;
+  float d = 0.0f;
+  for (int i = -n; i < n; i++) {
+    if (i % 2 != 0) {
+      d += std::exp(-(xp - i * h) * (xp - i * h)) / (i + n0);
+    }
+  }
+  return invSqrtPi<float>() * d;
+}
+
+[[maybe_unused]] static double deviceDawson(const double x) {
+
+  // parameters determining accuracy (higher n, smaller h -> more accurate but
+  // slower)
+  const int n = 15;
+  const double h = 0.3;
+
+  // series expansion for small x
+  if (std::abs(x) < 0.2) {
+    const double x2 = x * x;
+    const double x4 = x2 * x2;
+    return x * (1.0 - 2.0 * x2 / 3.0 + 4.0 * x4 / 15.0 - 8.0 * x2 * x4 / 105.0 +
+                (16.0 / 945) * x4 * x4 - (32.0 / 10395) * x4 * x4 * x2);
+  }
+
+  const int n0 = 2 * (int)(round(0.5 * x / h));
+  const double x0 = h * n0;
+  const double xp = x - x0;
+  double d = 0.0;
+  for (int i = -n; i < n; i++) {
+    if (i % 2 != 0) {
+      d += std::exp(-(xp - i * h) * (xp - i * h)) / (i + n0);
+    }
+  }
+  return invSqrtPi<double>() * d;
+}
+// Inner function for the Sellmeier equation to provide the refractive indices
+// current equation form:
+// n^2 = a[0] //background (high freq) contribution
+//       + four resonances, purely real contribution
+//       + parametrized low-frequency correction
+//       + 2 complex-valued Lorenzian contribution
+// inputs:
+// a: 22 component array of the coefficients
+// ls: lambda^2 (microns^2)
+// omega: frequency (rad/s)
+// ii: sqrt(-1)
+// kL: 3183.9 i.e. (e * e / (epsilon_o * m_e)
+template <typename real_t>
+std::complex<real_t>
+sellmeier_internal(
+    real_t ls,
+    const real_t omega,
+    const GridDescription<real_t>& grid,
+    const int eqn,
+    const int offset,
+    const bool takeSqrt = true) {
+
+  const real_t omega2 = omega * omega;
+  real_t realPart;
+  std::complex<real_t> compPart;
+  switch (eqn) {
+  case 0:
+    if (ls == -grid.sellmeier_coefficients[offset+3] || ls == -grid.sellmeier_coefficients[offset+6] || ls == -grid.sellmeier_coefficients[offset+9] || ls == -grid.sellmeier_coefficients[offset+12])
+      return {};
+    realPart = grid.sellmeier_coefficients[offset] + (grid.sellmeier_coefficients[offset+1] + grid.sellmeier_coefficients[offset+2] * ls) / (ls + grid.sellmeier_coefficients[offset+3]) +
+               (grid.sellmeier_coefficients[offset+4] + grid.sellmeier_coefficients[offset+5] * ls) / (ls + grid.sellmeier_coefficients[offset+6]) +
+               (grid.sellmeier_coefficients[offset+7] + grid.sellmeier_coefficients[offset+8] * ls) / (ls + grid.sellmeier_coefficients[offset+9]) +
+               (grid.sellmeier_coefficients[offset+10] + grid.sellmeier_coefficients[offset+11] * ls) / (ls + grid.sellmeier_coefficients[offset+12]) + grid.sellmeier_coefficients[offset+13] * ls +
+               grid.sellmeier_coefficients[offset+14] * ls * ls + grid.sellmeier_coefficients[offset+15] * ls * ls * ls;
+    compPart = kLorentzian<real_t>() * grid.sellmeier_coefficients[offset+16] /
+                   std::complex<real_t>(grid.sellmeier_coefficients[offset+17] - omega2, grid.sellmeier_coefficients[offset+18] * omega) +
+               kLorentzian<real_t>() * grid.sellmeier_coefficients[offset+19] /
+                   std::complex<real_t>(grid.sellmeier_coefficients[offset+20] - omega2, grid.sellmeier_coefficients[offset+21] * omega);
+    return takeSqrt ? std::sqrt(maxN(realPart, 0.9f) + compPart)
+                    : maxN(realPart, 0.9f) + compPart;
+  case 1:
+    // up to 7 Lorentzian lines
+    compPart = grid.sellmeier_coefficients[offset+1] / std::complex<real_t>(grid.sellmeier_coefficients[offset+2] - omega2, grid.sellmeier_coefficients[offset+3] * omega) +
+               grid.sellmeier_coefficients[offset+4] / std::complex<real_t>(grid.sellmeier_coefficients[offset+5] - omega2, grid.sellmeier_coefficients[offset+6] * omega) +
+               grid.sellmeier_coefficients[offset+7] / std::complex<real_t>(grid.sellmeier_coefficients[offset+8] - omega2, grid.sellmeier_coefficients[offset+9] * omega) +
+               grid.sellmeier_coefficients[offset+10] / std::complex<real_t>(grid.sellmeier_coefficients[offset+11] - omega2, grid.sellmeier_coefficients[offset+12] * omega) +
+               grid.sellmeier_coefficients[offset+13] / std::complex<real_t>(grid.sellmeier_coefficients[offset+14] - omega2, grid.sellmeier_coefficients[offset+15] * omega) +
+               grid.sellmeier_coefficients[offset+16] / std::complex<real_t>(grid.sellmeier_coefficients[offset+17] - omega2, grid.sellmeier_coefficients[offset+18] * omega) +
+               grid.sellmeier_coefficients[offset+19] / std::complex<real_t>(grid.sellmeier_coefficients[offset+20] - omega2, grid.sellmeier_coefficients[offset+21] * omega);
+    compPart *= kLorentzian<real_t>();
+    compPart += grid.sellmeier_coefficients[offset];
+    return takeSqrt ? std::complex<real_t>(
+                          (std::sqrt(compPart)).real(),
+                          -std::abs((std::sqrt(compPart)).imag()))
+                    : compPart;
+  case 2: {
+    // Up to 7 complex Gaussian functions
+    // the real part is the Hilbert transform of the Gaussian, th
+    real_t scaledF;
+    compPart = std::complex<real_t>(grid.sellmeier_coefficients[offset], 0.0f);
+    for (int i = 0; i < 7; ++i) {
+      if (grid.sellmeier_coefficients[offset+3 * i + 1] != 0.0f) {
+        scaledF = (omega - grid.sellmeier_coefficients[offset+1 + 3 * i]) / (sqrtTwo<real_t>() * grid.sellmeier_coefficients[offset+2 + 3 * i]);
+        compPart +=
+            grid.sellmeier_coefficients[offset+3 + 3 * i] *
+            std::complex<real_t>(-invSqrtPi<real_t>() * deviceDawson(scaledF),
+                          -std::exp(-scaledF * scaledF));
+      }
+    }
+    // always select branch with imaginary part < 0
+    return takeSqrt ? std::complex<real_t>(
+                          (std::sqrt(compPart)).real(),
+                          -std::abs((std::sqrt(compPart)).imag()))
+                    : compPart;
+  }
+  case 100: {
+    if (ls == -grid.sellmeier_coefficients[offset+3] || ls == -grid.sellmeier_coefficients[offset+6] || ls == -grid.sellmeier_coefficients[offset+9] || ls == -grid.sellmeier_coefficients[offset+12])
+      return {};
+  }
+    realPart = grid.sellmeier_coefficients[offset] + (grid.sellmeier_coefficients[offset+1] + grid.sellmeier_coefficients[offset+2] * ls) / (ls + grid.sellmeier_coefficients[offset+3]) +
+               (grid.sellmeier_coefficients[offset+4] + grid.sellmeier_coefficients[offset+5] * ls) / (ls + grid.sellmeier_coefficients[offset+6]) +
+               (grid.sellmeier_coefficients[offset+7] + grid.sellmeier_coefficients[offset+8] * ls) / (ls + grid.sellmeier_coefficients[offset+9]) +
+               (grid.sellmeier_coefficients[offset+10] + grid.sellmeier_coefficients[offset+11] * ls) / (ls + grid.sellmeier_coefficients[offset+12]) + grid.sellmeier_coefficients[offset+13] * ls +
+               grid.sellmeier_coefficients[offset+14] * ls * ls + grid.sellmeier_coefficients[offset+15] * ls * ls * ls;
+    //"real-valued equation has no business being < 1" - causality
+    return takeSqrt
+               ? std::complex<real_t>(std::sqrt(maxN(realPart, 0.9f)), 0.0f)
+               : maxN(realPart, 0.9f);
+  default:
+    return cOne<std::complex<real_t>>();
+  }
+  return cOne<std::complex<real_t>>();
+}
+
+template <typename real_t>
+real_t square(const real_t x) { return x * x; }
+
+// Sellmeier equation for refractive indices
+template <typename real_t>
+static real_t
+sellmeierDevice(std::complex<real_t>& ne, std::complex<real_t>& no, const GridDescription<real_t>& grid,
+                const real_t f, const real_t theta, const real_t phi,
+                const int type, const int eqn, const bool takeSqrt = true) {
+
+  if (f == 0.0f) {
+    ne = cOne<std::complex<real_t>>();
+    no = cOne<std::complex<real_t>>();
+    return real_t{};
+  } // exit immediately for f=0
+  real_t ls = 1.0e6f * lightC<real_t>() / f; // wavelength in microns
+  ls *= ls;                         // only wavelength^2 is ever used
+  const real_t omega = twoPi<real_t>() * maxN(f, -f);
+
+  // option 0: isotropic
+  if (type == 0) {
+    ne = sellmeier_internal<real_t>(ls, omega, grid, eqn, 0, takeSqrt);
+    no = ne;
+    return real_t{};
+  }
+
+  // option 1: uniaxial
+  else if (type == 1) {
+    std::complex<real_t> na =
+        sellmeier_internal<real_t>(ls, omega, grid, eqn, 0, false);
+    std::complex<real_t> nb =
+        sellmeier_internal<real_t>(ls, omega, grid, eqn, 22, false);
+
+    real_t cosT = std::cos(theta);
+    cosT *= cosT;
+    real_t sinT = std::sin(theta);
+    sinT *= sinT;
+    if (takeSqrt) {
+      no = std::sqrt(na);
+      ne = std::sqrt((na * nb) / (nb * cosT + na * sinT));
+    } else {
+      no = na;
+      ne = (na * nb) / (nb * cosT + na * sinT);
+    }
+    return real_t{};
+  }
+  // option 2: biaxial
+  else {
+    std::complex<real_t> na =
+        sellmeier_internal<real_t>(ls, omega, grid, eqn, 0, false);
+    std::complex<real_t> nb =
+        sellmeier_internal<real_t>(ls, omega, grid, eqn, 22, false);
+    std::complex<real_t> nc =
+        sellmeier_internal<real_t>(ls, omega, grid, eqn, 44, false);
+    real_t cp = std::cos(phi);
+    real_t sp = std::sin(phi);
+    real_t ct = std::cos(theta);
+    real_t st = std::sin(theta);
+
+    real_t d = (na.real() == nb.real())
+                     ? real_t{}
+                     : 0.5f * std::atan(
+                                  std::sin(2 * phi) * ct /
+                                  (((1.0f / nb.real() - 1.0f / nc.real()) /
+                                    (1.0f / na.real() - 1.0f / nb.real())) *
+                                       st * st -
+                                   cp * cp * ct * ct + sp * sp));
+    real_t cd = std::cos(d);
+    real_t sd = std::sin(d);
+
+    std::complex<real_t> nTop = na * nb * nc;
+
+    ne = nTop / (na * nb * st * st * cd * cd +
+                  na * nc * square(sd * cp + sp * cd * ct) +
+                  nb * nc * square(sd * sp - cd * cp * ct));
+
+    no = nTop / (na * nb * st * st * sd * sd +
+                  na * nc * square(sd * sp * ct - cd * cp) +
+                  nb * nc * square(sd * cp * ct + sp * cd));
+
+    if (takeSqrt) {
+      ne = std::sqrt(ne);
+      no = std::sqrt(no);
+    }
+    return d;
+  }
+}
 
 template <std::floating_point deviceFP>
 deviceFP find_crystal_index(
     const GridDescription<deviceFP>& grid,
-    const deviceFP *sellmeierCoefficients, const int64_t i, std::complex<deviceFP>& n1,
+    const int64_t i, std::complex<deviceFP>& n1,
     std::complex<deviceFP>& n2) {
 
   int64_t h = 1 + i % (grid.n_freq - 1);
@@ -302,7 +306,7 @@ deviceFP find_crystal_index(
   deviceFP f = grid.frequency_step * h;
   deviceFP kx1 =
       (lightC<deviceFP>() / (twoPi<deviceFP>() * f)) *
-      (j * grid.dk1 - (j >= (grid.n_space_x / 2)) * (grid.dk_x * grid.n_space_x));
+      (j * grid.dk_x - (j >= (grid.n_space_x / 2)) * (grid.dk_x * grid.n_space_x));
   deviceFP ky1 = grid.is_3d ? (lightC<deviceFP>() / (twoPi<deviceFP>() * f)) *
                                  (k * grid.dk_y - (k >= (grid.n_space_y / 2)) *
                                                      (grid.dk_y * grid.n_space_y))
@@ -310,18 +314,23 @@ deviceFP find_crystal_index(
   // alpha is deviation from crystal Theta (x2 polarizations)
   // beta is deviation from crystal Phi
   //
-  std::complex<deviceFP> n[4][2]{};
-  std::complex<deviceFP> nW = std::complex<deviceFP>{};
-  sellmeierDevice(n[0][0], n[0][1], sellmeierCoefficients, f,
+
+  std::complex<deviceFP> n[4][2]= {
+      {std::complex<deviceFP>(0.0f,0.0f), std::complex<deviceFP>(0.0f,0.0f)},
+      {std::complex<deviceFP>(0.0f,0.0f), std::complex<deviceFP>(0.0f,0.0f)},
+      {std::complex<deviceFP>(0.0f,0.0f), std::complex<deviceFP>(0.0f,0.0f)},
+      {std::complex<deviceFP>(0.0f,0.0f), std::complex<deviceFP>(0.0f,0.0f)}};
+  std::complex<deviceFP> nW = std::complex<deviceFP>(0.0f,0.0f);
+  sellmeierDevice(n[0][0], n[0][1], grid, f,
                   grid.crystal_theta, grid.crystal_phi, grid.crystal_axes,
-                  grid.sellmeier_type);
+                  grid.sellmeier_type, true);
   if (grid.crystal_axes == 0) {
     n1 = n[0][0];
     n2 = n[0][1];
     return deviceFP{};
   }
 
-  deviceFP gradient[2][2]{};
+  deviceFP gradient[2][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}};
   deviceFP alpha[2] = {std::asin(kx1 / n[0][0].real()),
                        std::asin(kx1 / n[0][1].real())};
   deviceFP beta[2] = {std::asin(ky1 / n[0][0].real()),
@@ -336,18 +345,18 @@ deviceFP find_crystal_index(
   //  converges to double precision limit in two iterations for BBO
   //  converges in 32 iterations in BiBO
 
-  deviceFP errArray[4][2]{};
+  deviceFP errArray[4][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
   if (grid.crystal_axes == 1) {
     maxiter = 64;
-    sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+    sellmeierDevice(n[0][0], nW, grid, f,
                     grid.crystal_theta + alpha[0] + gradientStep,
-                    grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
-    sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                    grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type, true);
+    sellmeierDevice(n[1][0], nW, grid, f,
                     grid.crystal_theta + alpha[0] - gradientStep,
-                    grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
+                    grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type, true);
     if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
-      n1 = std::complex<deviceFP>{};
-      n2 = std::complex<deviceFP>{};
+      n1 = std::complex<deviceFP>(0.0f,0.0f);
+      n2 = std::complex<deviceFP>(0.0f,0.0f);
       return deviceFP{};
     }
     errArray[0][0] =
@@ -358,8 +367,8 @@ deviceFP find_crystal_index(
 
     for (it = 0; it < maxiter; ++it) {
       if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
-        *n1 = std::complex<deviceFP>{};
-        *n2 = std::complex<deviceFP>{};
+        n1 = std::complex<deviceFP>(0.0f,0.0f);
+        n2 = std::complex<deviceFP>(0.0f,0.0f);
         return deviceFP{};
       }
       if (std::abs(gradient[0][0]) > gradientTol) {
@@ -368,62 +377,62 @@ deviceFP find_crystal_index(
         break;
       }
 
-      sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+      sellmeierDevice(n[0][0], nW, grid, f,
                       grid.crystal_theta + alpha[0] + gradientStep,
-                      grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
-      sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                      grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type, true);
+      sellmeierDevice(n[1][0], nW, grid, f,
                       grid.crystal_theta + alpha[0] - gradientStep,
-                      grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type);
+                      grid.crystal_phi, grid.crystal_axes, grid.sellmeier_type, true);
       errArray[0][0] =
           std::sin(alpha[0] + gradientStep) * n[0][0].real() - kx1;
       errArray[1][0] =
           std::sin(alpha[0] - gradientStep) * n[1][0].real() - kx1;
       gradient[0][0] = gradientFactor * (errArray[0][0] - errArray[1][0]);
     }
-    sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+    sellmeierDevice(n[0][0], nW, grid, f,
                     grid.crystal_theta + alpha[0], grid.crystal_phi,
-                    grid.crystal_axes, grid.sellmeier_type);
-    sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                    grid.crystal_axes, grid.sellmeier_type, true);
+    sellmeierDevice(nW, n[1][1], grid, f,
                     grid.crystal_theta + alpha[1], grid.crystal_phi,
-                    grid.crystal_axes, grid.sellmeier_type);
-    *n1 = n[0][0];
-    *n2 = n[1][1];
+                    grid.crystal_axes, grid.sellmeier_type, true);
+    n1 = n[0][0];
+    n2 = n[1][1];
     return deviceFP{};
   }
 
   if (grid.crystal_axes == 2) {
-    sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+    sellmeierDevice(n[0][0], nW, grid, f,
                     grid.crystal_theta + alpha[0] + gradientStep,
                     grid.crystal_phi + beta[0], grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(n[1][0], nW, grid, f,
                     grid.crystal_theta + alpha[0] - gradientStep,
                     grid.crystal_phi + beta[0], grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(n[2][0], nW, sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(n[2][0], nW, grid, f,
                     grid.crystal_theta + alpha[0],
                     grid.crystal_phi + beta[0] + gradientStep, grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(n[3][0], nW, sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(n[3][0], nW, grid, f,
                     grid.crystal_theta + alpha[0],
                     grid.crystal_phi + beta[0] - gradientStep, grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(nW, n[0][1], sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(nW, n[0][1], grid, f,
                     grid.crystal_theta + alpha[1] + gradientStep,
                     grid.crystal_phi + beta[1], grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(nW, n[1][1], grid, f,
                     grid.crystal_theta + alpha[1] - gradientStep,
                     grid.crystal_phi + beta[1], grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(nW, n[2][1], sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(nW, n[2][1], grid, f,
                     grid.crystal_theta + alpha[1],
                     grid.crystal_phi + beta[1] + gradientStep, grid.crystal_axes,
-                    grid.sellmeier_type);
-    sellmeierDevice(nW, n[3][1], sellmeierCoefficients, f,
+                    grid.sellmeier_type, true);
+    sellmeierDevice(nW, n[3][1], grid, f,
                     grid.crystal_theta + alpha[1],
                     grid.crystal_phi + beta[1] - gradientStep, grid.crystal_axes,
-                    grid.sellmeier_type);
+                    grid.sellmeier_type, true);
     if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
       n1 = n[0][0];
       n2 = n[0][1];
@@ -452,8 +461,8 @@ deviceFP find_crystal_index(
 
     for (it = 0; it < maxiter; ++it) {
       if (complex_isnan(n[0][0]) || complex_isnan(n[1][0])) {
-        *n1 = std::complex<deviceFP>{};
-        *n2 = std::complex<deviceFP>{};
+        n1 = std::complex<deviceFP>(0.0f,0.0f);
+        n2 = std::complex<deviceFP>(0.0f,0.0f);
         return deviceFP{};
       }
       if (std::abs(gradient[0][0]) > 1e-2f)
@@ -470,38 +479,38 @@ deviceFP find_crystal_index(
                maxN(std::abs(gradient[0][1]),
                     std::abs(gradient[1][1]))) < gradientTol)
         break;
-      sellmeierDevice(n[0][0], nW, sellmeierCoefficients, f,
+      sellmeierDevice(n[0][0], nW, grid, f,
                       grid.crystal_theta + alpha[0] + gradientStep,
                       grid.crystal_phi + beta[0], grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(n[1][0], nW, sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(n[1][0], nW, grid, f,
                       grid.crystal_theta + alpha[0] - gradientStep,
                       grid.crystal_phi + beta[0], grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(n[2][0], nW, sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(n[2][0], nW, grid, f,
                       grid.crystal_theta + alpha[0],
                       grid.crystal_phi + beta[0] + gradientStep, grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(n[3][0], nW, sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(n[3][0], nW, grid, f,
                       grid.crystal_theta + alpha[0],
                       grid.crystal_phi + beta[0] - gradientStep, grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(nW, n[0][1], sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(nW, n[0][1], grid, f,
                       grid.crystal_theta + alpha[1] + gradientStep,
                       grid.crystal_phi + beta[1], grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(nW, n[1][1], grid, f,
                       grid.crystal_theta + alpha[1] - gradientStep,
                       grid.crystal_phi + beta[1], grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(nW, n[2][1], sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(nW, n[2][1], grid, f,
                       grid.crystal_theta + alpha[1],
                       grid.crystal_phi + beta[1] + gradientStep, grid.crystal_axes,
-                      grid.sellmeier_type);
-      sellmeierDevice(nW, n[3][1], sellmeierCoefficients, f,
+                      grid.sellmeier_type, true);
+      sellmeierDevice(nW, n[3][1], grid, f,
                       grid.crystal_theta + alpha[1],
                       grid.crystal_phi + beta[1] - gradientStep, grid.crystal_axes,
-                      grid.sellmeier_type);
+                      grid.sellmeier_type, true);
       errArray[0][0] =
           std::sin(alpha[0] + gradientStep) * n[0][0].real() - kx1;
       errArray[1][0] =
@@ -524,11 +533,11 @@ deviceFP find_crystal_index(
       gradient[1][1] = gradientFactor * (errArray[2][1] - errArray[3][1]);
     }
     deviceFP d = sellmeierDevice(
-        n[0][0], nW, sellmeierCoefficients, f, grid.crystal_theta + alpha[0],
-        grid.crystal_phi + beta[0], grid.crystal_axes, grid.sellmeier_type);
-    sellmeierDevice(nW, n[1][1], sellmeierCoefficients, f,
+        n[0][0], nW, grid, f, grid.crystal_theta + alpha[0],
+        grid.crystal_phi + beta[0], grid.crystal_axes, grid.sellmeier_type, true);
+    sellmeierDevice(nW, n[1][1], grid, f,
                     grid.crystal_theta + alpha[1], grid.crystal_phi + beta[1],
-                    grid.crystal_axes, grid.sellmeier_type);
+                    grid.crystal_axes, grid.sellmeier_type, true);
     n1 = n[0][0];
     n2 = n[1][1];
     return d;
@@ -557,8 +566,8 @@ struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
             (grid[0].dk_x * grid[0].n_space_x); // frequency grid in transverse direction
     std::complex<F> n_ext(1.0f, 0.0f);
     std::complex<F> n_ord(1.0f, 0.0f); //FIXME: actually calculate n
-    //F d = find_crystal_index(grid, index, ne, no);
-    F d = 0.0f;
+    F d = find_crystal_index(grid[0], index.i(), n_ext, n_ord);
+
     if (grid[0].crystal_axes == 2 && i < grid[0].n_grid_complex)
       biaxial_delta[i] = d;
     // if the refractive index was returned weird,
@@ -679,7 +688,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	}
 	if (params.isInFittingMode && !params.isInSequence) params.progressCounter->fetch_add(1u);
 
-	if(params.crystal_axes==2){
+	if(params.axesNumber==2){
 		// d.deviceLaunch(
 		// 	d.s->Nblock / 2,
 		// 	d.s->Nthread,

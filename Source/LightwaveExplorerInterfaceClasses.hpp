@@ -127,6 +127,7 @@ struct GridDescription{
     T reference_frequencies[7] = { 0 };
     T rotation_forward[9] = { 0 };
     T rotation_backward[9] = { 0 };
+    T sellmeier_coefficients[66] = { 0 };
     NonlinearPropertyFlags nonlinear_switches{};
 
     bool is_cylindric = 0;
@@ -519,6 +520,10 @@ public:
 
         for (int j = 0; j < 7; j++){
             result.reference_frequencies[j] = crystalDatabase[materialIndex].nonlinearReferenceFrequencies[j];
+        }
+
+        for (int j = 0; j < 66; j++){
+            result.sellmeier_coefficients[j] = crystalDatabase[materialIndex].sellmeierCoefficients[j];
         }
 
         result.nonlinear_switches = nonlinearSwitches;
