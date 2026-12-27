@@ -52,7 +52,7 @@ struct Allocation {
         chi_linear_inverse(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
         field_factor(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
         exp_gamma(device.create_buffer(2 * grid.n_grid_real * sizeof(F))),
-        grid_device(device.create_buffer_from_vec(std::vector<GridDescription<F>>(1,grid))),
+        grid_device(device.create_buffer_from_vec(std::span{&grid, 1})),
         d2z(device,grid.n_time,grid.n_space_x,grid.n_space_y,2,FourierKind::R2C),
         d2z_1d(device,grid.n_time,1,1,2*grid.n_space_x*grid.n_space_y,FourierKind::R2C),
         d2z_polarization(device,grid.n_time,grid.n_space_x,grid.n_space_y,2 + 2*grid.has_plasma,FourierKind::R2C)
