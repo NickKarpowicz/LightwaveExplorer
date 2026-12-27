@@ -655,8 +655,23 @@ void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& 
     }
 }
 
+template<std::floating_point T>
+static void add_pulse_to_field_arrays(
+		vpp::VulkanDevice& device,
+		Pulse<double>& pulse,
+		const bool use_loaded_field = false,
+		const std::complex<double>* loaded_field_in = nullptr) {
+		if(pulse.energy==0.0) return;
+		Pulse<T> pulse_dev_type = pulse;
+		vpp::VulkanBuffer pulse_buffer
+    		= device.create_buffer_from_vec(
+    		std::span{&pulse_dev_type,1});
+
+
+}
+
 template <std::floating_point F>
-void copy_to_device_buffer(vpp::VulkanBuffer& device_buffer, const double* buffer, size_t dim){
+static void copy_to_device_buffer(vpp::VulkanBuffer& device_buffer, const double* buffer, const size_t dim){
     if constexpr(std::is_same_v<double,F>){
         device_buffer.copy_from_vec(std::span{buffer, dim});
     }
@@ -665,13 +680,12 @@ void copy_to_device_buffer(vpp::VulkanBuffer& device_buffer, const double* buffe
         for(size_t i{}; i<dim; i++){
             stage[i] = static_cast<F>(buffer[i]);
         }
-
         device_buffer.copy_from_vec(stage);
     }
 }
 
 template <std::floating_point F, vpp::Device Device>
-void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation, SimulationParameterSet& params, bool is_follower_in_sequence = false, bool is_reinjecting = false){
+static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation, SimulationParameterSet& params, bool is_follower_in_sequence = false, bool is_reinjecting = false){
 
 		if (!is_follower_in_sequence || is_reinjecting) {
 			if (is_reinjecting) {
@@ -682,41 +696,41 @@ void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation
 				allocation.d2z.forward(allocation.field_time.buffer, allocation.field_freq.buffer);
 			}
 
-			//if (d.cParams->pulse1FileType == 3) {
+			if (params.pulse1FileType == 3) {
 				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid1);
-			//}
-			//else {
+			}
+			else {
 				// addPulseToFieldArrays(
 				// 	d,
 				// 	d.cParams->pulse1,
 				// 	d.cParams->field1IsAllocated,
 				// 	d.cParams->loadedField1);
-//			}
-//
-// 			if (d.cParams->pulse2FileType == 3) {
-// 				addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid2);
-// 			}
-			// else {
-			// 	addPulseToFieldArrays(
-			// 		d,
-			// 		d.cParams->pulse2,
-			// 		d.cParams->field2IsAllocated,
-			// 		d.cParams->loadedField2);
-			// }
+			}
+
+			if (params.pulse2FileType == 3) {
+				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid2);
+			}
+			else {
+				// addPulseToFieldArrays(
+				// 	d,
+				// 	d.cParams->pulse2,
+				// 	d.cParams->field2IsAllocated,
+				// 	d.cParams->loadedField2);
+			}
 
 		}
 		else {
     		copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2 * sizeof(double));
     		allocation.d2z.forward(allocation.field_time.buffer, allocation.field_freq.buffer);
 		}
-//
-// 		if((*sc).axesNumber==2){
-// 			d.deviceLaunch(
-// 				(*sc).Nblock / 2,
-// 				(*sc).Nthread,
-// 				biaxialRotationKernel {d.dParamsDevice,(*sc).gridEFrequency1,true}
-// 			);
-// 		}
+
+		if(params.axesNumber==2){
+			// d.deviceLaunch(
+			// 	(*sc).Nblock / 2,
+			// 	(*sc).Nthread,
+			// 	biaxialRotationKernel {d.dParamsDevice,(*sc).gridEFrequency1,true}
+			// );
+		}
 
 		//Copy the field into the temporary array
 		allocation.field_freq_next.copy(allocation.field_freq,2*allocation.grid.n_grid_complex*2*sizeof(std::complex<F>));
