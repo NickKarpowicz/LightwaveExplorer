@@ -655,9 +655,93 @@ void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& 
     }
 }
 
-template <std::floating_point F, vpp::Device Device>
-void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation){
+template <std::floating_point F>
+void copy_to_device_buffer(vpp::VulkanDevice& device, vpp::VulkanBuffer& device_buffer, const double* buffer, size_t dim){
+    if constexpr(std::is_same_v<double,F>){
 
+    }
+    else{
+
+    }
+}
+
+template <std::floating_point F, vpp::Device Device>
+void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation, bool is_follower_in_sequence = false, bool is_reinjecting = false){
+
+		if (!is_follower_in_sequence || is_reinjecting) {
+			if (is_reinjecting) {
+			    device.zero_memory(allocation.field_time);
+			}
+			else {
+				d.deviceMemcpy(
+					(*sc).gridETime1,
+					(*s).ExtOut,
+					2 * (*s).Ngrid * sizeof(double),
+					CopyType::ToDevice);
+				d.fft((*sc).gridETime1, (*sc).gridEFrequency1, DeviceFFT::D2Z);
+			}
+
+			if (d.cParams->pulse1FileType == 3) {
+				addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid1);
+			}
+			else {
+				addPulseToFieldArrays(
+					d,
+					d.cParams->pulse1,
+					d.cParams->field1IsAllocated,
+					d.cParams->loadedField1);
+			}
+
+			if (d.cParams->pulse2FileType == 3) {
+				addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid2);
+			}
+			else {
+				addPulseToFieldArrays(
+					d,
+					d.cParams->pulse2,
+					d.cParams->field2IsAllocated,
+					d.cParams->loadedField2);
+			}
+
+		}
+		else {
+			d.deviceMemcpy(
+				(*sc).gridETime1,
+				(*s).ExtOut,
+				2 * (*s).Ngrid * sizeof(double),
+				CopyType::ToDevice);
+			d.fft((*sc).gridETime1, (*sc).gridEFrequency1, DeviceFFT::D2Z);
+		}
+
+		if((*sc).axesNumber==2){
+			d.deviceLaunch(
+				(*sc).Nblock / 2,
+				(*sc).Nthread,
+				biaxialRotationKernel {d.dParamsDevice,(*sc).gridEFrequency1,true}
+			);
+		}
+
+		//Copy the field into the temporary array
+		d.deviceMemcpy(
+			(void*)(*sc).gridEFrequency1Next1,
+			(void*)(*sc).gridEFrequency1,
+			2 * (*sc).NgridC * sizeof(deviceComplex),
+			CopyType::OnDevice);
+
+
+
+
+		//set the propagation grids how they should be at the beginning of the next step
+		d.deviceLaunch(
+			(unsigned int)((*sc).NgridC / minGridDimension),
+			2 * minGridDimension,
+			multiplicationKernelCompactDoubleVector{
+				(*sc).fieldFactor1,
+				(*sc).gridEFrequency1Next1,
+				(*sc).workspace1,
+				scDevice });
+
+		return 0;
 }
 
 template <std::floating_point F, vpp::Device Device>
@@ -669,7 +753,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	//prepare the propagation arrays
 	prepare_grids(device, allocation);
 	prepare_fields(device, allocation);
-
+	params.
 	//canary pointer was here - better way?
 
 	//Core propagation loop
