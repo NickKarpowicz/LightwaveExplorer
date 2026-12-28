@@ -655,10 +655,44 @@ void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& 
     }
 }
 
+template <std::floating_point deviceFP>
+struct MaterialPhaseKernel {
+  const deviceFP df;
+  const int64_t Ntime;
+  const GridDescription<deviceFP>* material_grid;
+  const GridDescription<deviceFP>* grid;
+  const deviceFP f0;
+  const deviceFP thickness;
+  const int sellmeierEquation;
+  deviceFP *phase1;
+  void operator()(const int64_t i) const {
+    // frequency being resolved by current thread
+    const deviceFP f = i * df;
+    // give phase shift relative to group velocity (approximated
+    //  with low-order finite difference) so the pulse doesn't move
+    std::complex<deviceFP> ne, no, no0, n0p, n0m;
+    sellmeierDevice(ne, no, material_grid[0], f, {}, {}, 0,
+                                             sellmeierEquation);
+    sellmeierDevice(ne, no0, material_grid[0], f0, {}, {}, 0,
+                                             sellmeierEquation);
+    sellmeierDevice(ne, n0p, material_grid[0], f0 + 1.0e11f, {}, {},
+                                             0, sellmeierEquation);
+    sellmeierDevice(ne, n0m, material_grid[0], f0 - 1.0e11f, {}, {},
+                                             0, sellmeierEquation);
+    no0 = no0 + f0 * (n0p - n0m) / static_cast<deviceFP>(2.0e11f);
+    phase1[i] = thickness * twoPi<deviceFP>() * f * (no.real() - no0.real()) /
+                lightC<deviceFP>();
+  }
+};
+template struct MaterialPhaseKernel<float>;
+template struct MaterialPhaseKernel<double>;
+
 template<std::floating_point T>
 static void add_pulse_to_field_arrays(
 		vpp::VulkanDevice& device,
 		Pulse<double>& pulse,
+		SimulationParameterSet params,
+		Allocation<T, vpp::VulkanBuffer>& alloc,
 		const bool use_loaded_field = false,
 		const std::complex<double>* loaded_field_in = nullptr) {
 		if(pulse.energy==0.0) return;
@@ -666,7 +700,22 @@ static void add_pulse_to_field_arrays(
 		vpp::VulkanBuffer pulse_buffer
     		= device.create_buffer_from_vec(
     		std::span{&pulse_dev_type,1});
+		auto material_grid = alloc.grid;
+		material_grid.sellmeier_coefficients = params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients;
+		auto material_coeffs = device.create_buffer_from_vec(std::span{&material_grid, 1});
+		auto sellmeier_medium = device.create_buffer_from_vec(params.crystalDatabase[params.materialIndex].sellmeierCoefficients);
+		auto material_phase = device.create_buffer(alloc.grid.n_freq*sizeof(T));
+		material_phase.zero();
 
+		device.launch_kernel<64>(MaterialPhaseKernel<T>{
+		    .df = alloc.grid.frequency_step,
+			.Ntime = alloc.grid.n_time,
+			.material_grid = material_coeffs.as<GridDescription<T>(),
+			.f0 = pulse.frequency,
+			.thickness = pulse.phaseMaterialThickness,
+			.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
+			.phase1 = material_phase.template as<T>()
+		});
 
 }
 
