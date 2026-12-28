@@ -945,7 +945,7 @@ static void add_pulse_to_field_arrays(
 						.loadedField = alloc.loaded_field.template as<std::complex<T>>(),
 						.materialPhase = alloc.phase.template as<T>(),
 						.hasLoadedField = false
-						},2);//alloc.grid.n_blocks/2);
+						},alloc.grid.n_blocks/2);
 		}
 		alloc.d2z_1d.backward(alloc.polarization_time, alloc.workspace);
 		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
@@ -954,7 +954,7 @@ static void add_pulse_to_field_arrays(
                 .target_field = alloc.field_time.template as<T>(),
                 .pulse_energy_over_n_time = static_cast<T>(pulse.energy/static_cast<double>(alloc.grid.n_time))
     		},
-    		alloc.grid.n_blocks);
+    		alloc.grid.n_blocks*2);
 
 		alloc.d2z.forward(alloc.field_time, alloc.field_freq);
 		device.wait();
