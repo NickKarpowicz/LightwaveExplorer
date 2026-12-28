@@ -853,14 +853,13 @@ template class BeamGenerationKernel2D<double>;
 template <std::floating_point deviceFP>
 struct MaterialPhaseKernel {
   const deviceFP df;
-  const int64_t Ntime;
-  const GridDescription<deviceFP>* material_grid;
-  const GridDescription<deviceFP>* grid;
   const deviceFP f0;
   const deviceFP thickness;
   const int sellmeierEquation;
   deviceFP *phase1;
-  void operator()(const int64_t i) const {
+  const GridDescription<deviceFP>* material_grid;
+  const GridDescription<deviceFP>* grid;
+  void operator()(const uint32_t i) const {
     // frequency being resolved by current thread
     const deviceFP f = i * df;
     // give phase shift relative to group velocity (approximated
@@ -918,16 +917,14 @@ static void add_pulse_to_field_arrays(
 		alloc.phase.zero();
 		alloc.sum.zero();
 
-
 		device.launch_kernel<1>(MaterialPhaseKernel<T>{
 		    .df = alloc.grid.frequency_step,
-			.Ntime = alloc.grid.n_time,
-			.material_grid = alloc.grid_device_b.template as<GridDescription<T>>(),
-			.grid = alloc.grid_device.template as<GridDescription<T>>(),
 			.f0 = static_cast<T>(pulse.frequency),
 			.thickness = static_cast<T>(pulse.phaseMaterialThickness),
 			.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
-			.phase1 = alloc.phase.template as<T>()
+			.phase1 = alloc.phase.template as<T>(),
+			.material_grid = alloc.grid_device_b.template as<GridDescription<T>>(),
+			.grid = alloc.grid_device.template as<GridDescription<T>>(),
 		},
 		alloc.grid.n_freq);
 
