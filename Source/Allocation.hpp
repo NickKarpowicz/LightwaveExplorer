@@ -26,6 +26,11 @@ struct Allocation {
     Buffer field_factor;
     Buffer exp_gamma;
     Buffer grid_device;
+    Buffer grid_device_b;
+    Buffer sum;
+    Buffer phase;
+    Buffer loaded_field;
+    Buffer pulse_spec;
     VulkanFourier<F> d2z;
     VulkanFourier<F> d2z_1d;
     VulkanFourier<F> d2z_polarization;
@@ -53,6 +58,11 @@ struct Allocation {
         field_factor(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
         exp_gamma(device.create_buffer(2 * grid.n_grid_real * sizeof(F))),
         grid_device(device.create_buffer_from_vec(std::span{&grid, 1})),
+        grid_device_b(device.create_buffer_from_vec(std::span{&grid, 1})),
+        sum(device.create_buffer(256*sizeof(F))),
+        phase(device.create_buffer(4*grid.n_freq*sizeof(F))),
+        loaded_field(device.create_buffer(4*grid.n_freq*sizeof(F))),
+        pulse_spec(device.create_buffer(2*sizeof(Pulse<F>))),
         d2z(device,grid.n_time,grid.n_space_x,grid.n_space_y,2,FourierKind::R2C),
         d2z_1d(device,grid.n_time,1,1,2*grid.n_space_x*grid.n_space_y,FourierKind::R2C),
         d2z_polarization(device,grid.n_time,grid.n_space_x,grid.n_space_y,2 + 2*grid.has_plasma,FourierKind::R2C)

@@ -299,10 +299,10 @@ deviceFP find_crystal_index(
     const int64_t i, std::complex<deviceFP>& n1,
     std::complex<deviceFP>& n2) {
 
-  int64_t h = 1 + i % (grid.n_freq - 1);
-  int64_t col = i / (grid.n_freq - 1);
-  int64_t k = col / grid.n_space_x;
-  int64_t j = col - k * grid.n_space_x;
+  uint32_t h = 1 + i % (grid.n_freq - 1);
+  uint32_t col = i / (grid.n_freq - 1);
+  uint32_t k = col / grid.n_space_x;
+  uint32_t j = col - k * grid.n_space_x;
 
   deviceFP f = grid.frequency_step * h;
   deviceFP kx1 =
@@ -577,7 +577,7 @@ struct PrepareCartesianGrids {
     if (n_ext.real() < 0.9f || n_ord.real() < 0.9f || complex_isnan(n_ext) ||
         complex_isnan(n_ord)) {
       propagation_const[i] = 0.0f;
-      propagation_const[uint64_t(i + grid[0].n_grid_complex)] = {};
+      propagation_const[i + grid[0].n_grid_complex] = {};
       polarization_const[i] = {};
       polarization_const[i + grid[0].n_grid_complex] = {};
       return;
@@ -721,9 +721,9 @@ public:
   deviceFP* materialPhase;
   const bool hasLoadedField;
   void operator()(const uint32_t i) const {
-    const int64_t h = 1 + i % (grid[0].n_freq - 1);
-    const int64_t j = i / (grid[0].n_freq - 1);
-    const int64_t idx = h + j * (grid[0].n_freq);
+    const uint32_t h = 1 + i % (grid[0].n_freq - 1);
+    const uint32_t j = i / (grid[0].n_freq - 1);
+    const uint32_t idx = h + j * (grid[0].n_freq);
     const deviceFP f = h * grid[0].frequency_step;
     const deviceFP f_delta = f - p[0].frequency;
     const deviceFP w = twoPi<deviceFP>() * f_delta;
@@ -884,10 +884,10 @@ template struct MaterialPhaseKernel<double>;
 
 template <std::floating_point deviceFP>
 struct AddBeamNormalizedKernel {
-  const deviceFP *rawSum;
+  deviceFP *rawSum;
   deviceFP* field;
-  const deviceFP pulse_energy_over_n_time;
   deviceFP* target_field;
+  const deviceFP pulse_energy_over_n_time;
   void operator()(const uint32_t i) const {
     field[i] *=
         std::sqrt(pulse_energy_over_n_time / rawSum[0]);
@@ -903,46 +903,31 @@ template<std::floating_point T>
 static void add_pulse_to_field_arrays(
 		vpp::VulkanDevice& device,
 		Pulse<double>& pulse,
-		SimulationParameterSet params,
+		SimulationParameterSet& params,
 		Allocation<T, vpp::VulkanBuffer>& alloc,
 		const bool use_loaded_field = false,
 		const std::complex<double>* loaded_field_in = nullptr) {
 		if(pulse.energy==0.0) return;
 		Pulse<T> pulse_dev_type = pulse;
-		vpp::VulkanBuffer pulse_buffer
-    		= device.create_buffer_from_vec(
-    		std::span{&pulse_dev_type,1});
+		alloc.pulse_spec.copy_from_vec(std::span{&pulse_dev_type,1});
 		auto material_grid = alloc.grid;
 		for(int i=0; i<params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients.size(); i++){
 		    material_grid.sellmeier_coefficients[i] = params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients[i];
 		}
-
-		auto material_coeffs = device.create_buffer_from_vec(std::span{&material_grid, 1});
-		auto sellmeier_medium = device.create_buffer_from_vec(params.crystalDatabase[params.materialIndex].sellmeierCoefficients);
-		auto material_phase = device.create_buffer(alloc.grid.n_freq*sizeof(T));
-		material_phase.zero();
-		auto pulse_sum = device.create_buffer(64*sizeof(T));
-		pulse_sum.zero();
-		auto loaded_field = device.create_buffer(sizeof(std::complex<T>)*alloc.grid.n_freq*2);
+		alloc.grid_device_b.copy_from_vec(std::span{&material_grid,1});
+		alloc.phase.zero();
+		alloc.sum.zero();
 
 
-  // const deviceFP df;
-  // const int64_t Ntime;
-  // const GridDescription<deviceFP>* material_grid;
-  // const GridDescription<deviceFP>* grid;
-  // const deviceFP f0;
-  // const deviceFP thickness;
-  // const int sellmeierEquation;
-  // deviceFP *phase1;
 		device.launch_kernel<1>(MaterialPhaseKernel<T>{
 		    .df = alloc.grid.frequency_step,
 			.Ntime = alloc.grid.n_time,
-			.material_grid = material_coeffs.template as<GridDescription<T>>(),
+			.material_grid = alloc.grid_device_b.template as<GridDescription<T>>(),
 			.grid = alloc.grid_device.template as<GridDescription<T>>(),
 			.f0 = static_cast<T>(pulse.frequency),
 			.thickness = static_cast<T>(pulse.phaseMaterialThickness),
 			.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
-			.phase1 = material_phase.template as<T>()
+			.phase1 = alloc.phase.template as<T>()
 		},
 		alloc.grid.n_freq);
 
@@ -954,24 +939,25 @@ static void add_pulse_to_field_arrays(
 
 		    device.launch_kernel<64>(BeamGenerationKernel2D<T>{
 						.field=alloc.workspace.template as<std::complex<T>>(),
-						.p = pulse_buffer.template as<Pulse<T>>(),
-						.pulseSum = pulse_sum.template as<vpp::Atomic<T>>(),
+						.p = alloc.pulse_spec.template as<Pulse<T>>(),
+						.pulseSum = alloc.sum.template as<vpp::Atomic<T>>(),
 						.grid = alloc.grid_device.template as<GridDescription<T>>(),
-						.loadedField = loaded_field.template as<std::complex<T>>(),
-						.materialPhase = material_phase.template as<T>(),
+						.loadedField = alloc.loaded_field.template as<std::complex<T>>(),
+						.materialPhase = alloc.phase.template as<T>(),
 						.hasLoadedField = false
-						},alloc.grid.n_blocks/2);
+						},2);//alloc.grid.n_blocks/2);
 		}
-		alloc.d2z_1d.backward(alloc.workspace, alloc.polarization_time);
+		alloc.d2z_1d.backward(alloc.polarization_time, alloc.workspace);
 		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
-    		    .rawSum = pulse_sum.template as<T>(),
+    		    .rawSum = alloc.sum.template as<T>(),
     			.field = alloc.polarization_time.template as<T>(),
-    			.pulse_energy_over_n_time = static_cast<T>(pulse.energy/static_cast<double>(alloc.grid.n_time)),
-                .target_field = alloc.field_time.template as<T>()
+                .target_field = alloc.field_time.template as<T>(),
+                .pulse_energy_over_n_time = static_cast<T>(pulse.energy/static_cast<double>(alloc.grid.n_time))
     		},
-    		alloc.grid.n_blocks*2);
+    		alloc.grid.n_blocks);
 
 		alloc.d2z.forward(alloc.field_time, alloc.field_freq);
+		device.wait();
 }
 
 template <std::floating_point F>
@@ -1013,7 +999,7 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid2);
 			}
 			else {
-			    add_pulse_to_field_arrays(device, params.pulse2, params, allocation);
+			    //add_pulse_to_field_arrays(device, params.pulse2, params, allocation);
 			}
 
 		}
