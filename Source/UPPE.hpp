@@ -713,13 +713,13 @@ T modulus_squared(const std::complex<T>& x){
 template<std::floating_point deviceFP>
 class BeamGenerationKernel2D {
 public:
-  std::complex<deviceFP> *field;
-  const Pulse<deviceFP> *p;
-  vpp::Atomic<deviceFP> *pulseSum;
+  std::complex<deviceFP>* field;
+  Pulse<deviceFP>* p;
+  vpp::Atomic<deviceFP>* pulseSum;
   GridDescription<deviceFP>* grid;
+  std::complex<deviceFP>* loadedField;
+  deviceFP* materialPhase;
   const bool hasLoadedField;
-  const std::complex<deviceFP> *loadedField;
-  const deviceFP *materialPhase;
   void operator()(const uint32_t i) const {
     const int64_t h = 1 + i % (grid[0].n_freq - 1);
     const int64_t j = i / (grid[0].n_freq - 1);
@@ -921,14 +921,24 @@ static void add_pulse_to_field_arrays(
 		auto sellmeier_medium = device.create_buffer_from_vec(params.crystalDatabase[params.materialIndex].sellmeierCoefficients);
 		auto material_phase = device.create_buffer(alloc.grid.n_freq*sizeof(T));
 		material_phase.zero();
-		auto pulse_sum = device.create_buffer(sizeof(T));
+		auto pulse_sum = device.create_buffer(64*sizeof(T));
 		pulse_sum.zero();
+		auto loaded_field = device.create_buffer(sizeof(std::complex<T>)*alloc.grid.n_freq*2);
 
 
+  // const deviceFP df;
+  // const int64_t Ntime;
+  // const GridDescription<deviceFP>* material_grid;
+  // const GridDescription<deviceFP>* grid;
+  // const deviceFP f0;
+  // const deviceFP thickness;
+  // const int sellmeierEquation;
+  // deviceFP *phase1;
 		device.launch_kernel<1>(MaterialPhaseKernel<T>{
 		    .df = alloc.grid.frequency_step,
 			.Ntime = alloc.grid.n_time,
 			.material_grid = material_coeffs.template as<GridDescription<T>>(),
+			.grid = alloc.grid_device.template as<GridDescription<T>>(),
 			.f0 = static_cast<T>(pulse.frequency),
 			.thickness = static_cast<T>(pulse.phaseMaterialThickness),
 			.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
@@ -941,13 +951,15 @@ static void add_pulse_to_field_arrays(
 		if(alloc.grid.is_3d){
 		    //TODO: 3D version
 		} else {
+
 		    device.launch_kernel<64>(BeamGenerationKernel2D<T>{
 						.field=alloc.workspace.template as<std::complex<T>>(),
 						.p = pulse_buffer.template as<Pulse<T>>(),
 						.pulseSum = pulse_sum.template as<vpp::Atomic<T>>(),
-						.hasLoadedField = false,
-						.loadedField = alloc.field_freq_next.template as<std::complex<T>>(),
-						.materialPhase = material_phase.template as<T>()
+						.grid = alloc.grid_device.template as<GridDescription<T>>(),
+						.loadedField = loaded_field.template as<std::complex<T>>(),
+						.materialPhase = material_phase.template as<T>(),
+						.hasLoadedField = false
 						},alloc.grid.n_blocks/2);
 		}
 		alloc.d2z_1d.backward(alloc.workspace, alloc.polarization_time);
