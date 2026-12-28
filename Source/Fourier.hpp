@@ -135,6 +135,7 @@ struct VulkanFourier{
     VkFFTApplication app;
     ~VulkanFourier(){
         deleteVkFFT(&app);
+        device.context->device.destroyFence(vk_fence);
     }
     VulkanFourier(
         vpp::VulkanDevice& in_device,
