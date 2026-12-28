@@ -545,13 +545,13 @@ deviceFP find_crystal_index(
   return deviceFP{};
 }
 template <std::floating_point F>
-struct PrepareCartesianGrids : public vpp::VppKernel<PrepareCartesianGrids<F>> {
+struct PrepareCartesianGrids {
   const GridDescription<F>* grid;
   F* biaxial_delta;
   std::complex<F>* propagation_const;
   std::complex<F>* polarization_const;
   std::complex<F>* chi_linear;
-  void main(const vpp::Index3D& index) const {
+  void operator()(const vpp::Index3D& index) const {
     const uint32_t j = index.y;       // spatial coordinate
     const uint32_t k = index.x+1; // temporal                          // coordinate
     const uint32_t i = k + j * grid[0].n_freq;

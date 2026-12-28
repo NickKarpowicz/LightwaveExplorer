@@ -33,7 +33,7 @@ void print_matrix(const std::vector<std::complex<T>>& data, const size_t x_lengt
 template <typename F>
 struct TestKernel : public vpp::VppKernel<TestKernel<F>>{
     F* b;
-    void main(const uint32_t i) const {
+    void operator()(const uint32_t i) const {
         b[i] *= 2.0f;
     }
 };
