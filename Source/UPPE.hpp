@@ -682,6 +682,7 @@ static void copy_to_device_buffer(vpp::VulkanBuffer& device_buffer, const double
         }
         device_buffer.copy_from_vec(stage);
     }
+
 }
 
 template <std::floating_point F, vpp::Device Device>
@@ -692,8 +693,8 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 			    allocation.field_time.zero();
 			}
 			else {
-			    copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2 * sizeof(double));
-				allocation.d2z.forward(allocation.field_time.buffer, allocation.field_freq.buffer);
+			    copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2);
+				allocation.d2z.forward(allocation.field_time, allocation.field_freq);
 			}
 
 			if (params.pulse1FileType == 3) {
@@ -720,8 +721,8 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 
 		}
 		else {
-    		copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2 * sizeof(double));
-    		allocation.d2z.forward(allocation.field_time.buffer, allocation.field_freq.buffer);
+    		copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2);
+    		allocation.d2z.forward(allocation.field_time, allocation.field_freq);
 		}
 
 		if(params.axesNumber==2){
@@ -733,7 +734,8 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 		}
 
 		//Copy the field into the temporary array
-		allocation.field_freq_next.copy(allocation.field_freq,2*allocation.grid.n_grid_complex*2*sizeof(std::complex<F>));
+		allocation.field_freq_next.copy(allocation.field_freq,2*allocation.grid.n_grid_complex*sizeof(std::complex<F>));
+
 
 		//set the propagation grids how they should be at the beginning of the next step
 		// d.deviceLaunch(
@@ -759,6 +761,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	prepare_fields(device, allocation, params);
 	//canary pointer was here - better way?
 
+	device.go();
 	//Core propagation loop
 	for (int64_t i = 0; i < allocation.grid.n_steps; ++i) {
 
@@ -802,5 +805,6 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	// 	CopyType::ToHost);
 	// getTotalSpectrum(d);
 
+	device.wait();
 	return 0u;
 }

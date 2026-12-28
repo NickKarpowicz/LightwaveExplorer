@@ -6,23 +6,10 @@
 #include <concepts>
 enum class FourierKind{R2C,C2C};
 
-template <typename Backend, std::floating_point F>
-struct FourierBase {
-    void forward(void* in, void* out){
-        static_cast<Backend*>(this)->forward_impl(in, out);
-    }
-    void backward(void* in, void* out){
-        static_cast<Backend*>(this)->backward_impl(in, out);
-    }
-};
 
-template<class T, typename F>
-concept Fourier =
-    std::is_floating_point_v<F> &&
-    std::is_base_of_v<FourierBase<T, F>,T>;
 
 template <std::floating_point F>
-struct CpuFourier : public FourierBase<CpuFourier<F>, F>{
+struct CpuFourier{
     const ptrdiff_t fp_size;
     const ptrdiff_t complex_size;
     FourierKind fft_kind;
@@ -79,7 +66,7 @@ struct CpuFourier : public FourierBase<CpuFourier<F>, F>{
         }
 	}
 
-	void forward_impl(void* in, void* out){
+	void forward(void* in, void* out){
 	    switch(fft_kind){
 			case FourierKind::C2C:
                 pocketfft::c2c(
@@ -106,7 +93,7 @@ struct CpuFourier : public FourierBase<CpuFourier<F>, F>{
 		}
 	}
 
-	void backward_impl(void* in, void* out){
+	void backward(void* in, void* out){
 	    switch(fft_kind){
 			case FourierKind::C2C:
                 pocketfft::c2c(
@@ -135,7 +122,7 @@ struct CpuFourier : public FourierBase<CpuFourier<F>, F>{
 };
 
 template <std::floating_point F>
-struct VulkanFourier : public FourierBase<VulkanFourier<F>, F>{
+struct VulkanFourier{
     uint64_t buffer_size;
     uint64_t result_buffer_size;
     vpp::VulkanDevice& device;
@@ -188,17 +175,17 @@ struct VulkanFourier : public FourierBase<VulkanFourier<F>, F>{
                 configuration.isInputFormatted=1;
                 VkFFTResult result = initializeVkFFT(&app, configuration);
             }
-    void forward_impl(void* in, void* out){
+    void forward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){
         VkFFTLaunchParams launch{};
-        launch.inputBuffer = reinterpret_cast<VkBuffer*>(in);
-        launch.buffer = reinterpret_cast<VkBuffer*>(out);
+        launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
+        launch.buffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
         launch.commandBuffer = device.get_raw_active_command_buffer();
         VkFFTResult result = VkFFTAppend(&app,-1,&launch);
     }
-    void backward_impl(void* in, void* out){
+    void backward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){
         VkFFTLaunchParams launch{};
-        launch.inputBuffer = reinterpret_cast<VkBuffer*>(in);
-        launch.buffer = reinterpret_cast<VkBuffer*>(out);
+        launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
+        launch.buffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
         launch.commandBuffer = device.get_raw_active_command_buffer();
         VkFFTResult result = VkFFTAppend(&app,1,&launch);
     }

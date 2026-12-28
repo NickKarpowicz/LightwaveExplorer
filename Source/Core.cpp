@@ -51,7 +51,7 @@ std::vector<std::complex<float>> test_vkfft(std::vector<float>& data_local, uint
     VulkanFourier<float> fft(device,x_dim,y_dim,1,1,FourierKind::R2C);
     auto data_vk = device.create_buffer_from_vec(data_local);
     auto result_vk = device.create_buffer(fft.result_buffer_size);
-    fft.forward(&(data_vk.buffer), &(result_vk.buffer));
+    fft.forward(data_vk, result_vk);
     device.launch_kernel<24>(TestKernel<float>{.b=data_vk.as<float>()},10);
     device.go();
     device.wait();
