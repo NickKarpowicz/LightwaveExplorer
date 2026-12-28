@@ -145,7 +145,7 @@ inline void removeCharacterFromString(std::string& s, const char removedChar) {
 
 
 template <typename T>
-std::vector<std::vector<double>> parse_string_to_vecs(
+std::vector<std::vector<T>> parse_string_to_vecs(
     const std::string& txt,
     char line_delimiter=';',
     char number_delimiter=' ')

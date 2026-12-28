@@ -56,5 +56,10 @@ struct Allocation {
         d2z(device,grid.n_time,grid.n_space_x,grid.n_space_y,2,FourierKind::R2C),
         d2z_1d(device,grid.n_time,1,1,2*grid.n_space_x*grid.n_space_y,FourierKind::R2C),
         d2z_polarization(device,grid.n_time,grid.n_space_x,grid.n_space_y,2 + 2*grid.has_plasma,FourierKind::R2C)
-        {}
+        {
+            field_time.zero();
+            field_freq.zero();
+            polarization_time.zero();
+
+        }
 };

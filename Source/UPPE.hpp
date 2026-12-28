@@ -2,6 +2,7 @@
 #include "Allocation.hpp"
 #include "Fourier.hpp"
 #include "LightwaveExplorerInterfaceClasses.hpp"
+#include "LightwaveExplorerUtilities.h"
 #include "vpp/vpp.hpp"
 #include <concepts>
 #include <vpp/buffer_vulkan.hpp>
@@ -656,6 +657,200 @@ void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& 
 }
 
 template <std::floating_point deviceFP>
+static inline deviceFP laguerre_prefactor(const uint32_t p, const uint32_t l){
+    deviceFP product = vPi<deviceFP>();
+    for (unsigned int k = 1; k <= l; ++k) {
+        product *= static_cast<deviceFP>(p + k);
+    }
+    return std::sqrt(2.0f/product);
+}
+
+template <std::floating_point deviceFP>
+static inline deviceFP generalized_laguerre(const deviceFP x, const uint32_t alpha, const uint32_t n){
+    switch(n){
+        case 0u: return 1.0f;
+        case 1u: return static_cast<deviceFP>(1u + alpha) - x;
+        case 2u: return 0.5f * (x * x - static_cast<deviceFP>(2u * (alpha + 2u)) * x + static_cast<deviceFP>((alpha + 1u)*(alpha + 2u)));
+    }
+    deviceFP Lk = static_cast<deviceFP>(1u + alpha) - x;
+    deviceFP Lminus = 1.0f;
+    const uint32_t alpha_plus_1 = alpha+1u;
+    for(uint32_t k = 1; k < n; k++){
+        deviceFP Lnext = ((static_cast<deviceFP>(2u * k + alpha_plus_1) - x) * Lk - static_cast<deviceFP>(k + alpha) * Lminus)/static_cast<deviceFP>(k + 1u);
+        Lminus = Lk;
+        Lk = Lnext;
+    }
+    return Lk;
+}
+
+template <std::floating_point deviceFP>
+static inline constexpr deviceFP hermite(const deviceFP x, const uint32_t n){
+    switch(n){
+        case 0u: return 1.0f;
+        case 1u: return x;
+        default: {
+            deviceFP Hminus = 1.0f;
+            deviceFP H = x;
+            deviceFP normalization_factor = 1.0f;
+            for(uint32_t k = 1; k<n; k++){
+                deviceFP Hnext = x * H - static_cast<deviceFP>(k) * Hminus;
+                //sqrt outside of loop would be faster but overflows too fast
+                normalization_factor *= std::sqrt(static_cast<deviceFP>(k+1u));
+                Hminus = H;
+                H = Hnext;
+            }
+            return H/normalization_factor;
+        }
+    }
+}
+
+
+template <std::floating_point T>
+T modulus_squared(const std::complex<T>& x){
+    return x.real()*x.real() + x.imag()*x.imag();
+}
+
+template<std::floating_point deviceFP>
+class BeamGenerationKernel2D {
+public:
+  std::complex<deviceFP> *field;
+  const Pulse<deviceFP> *p;
+  vpp::Atomic<deviceFP> *pulseSum;
+  GridDescription<deviceFP>* grid;
+  const bool hasLoadedField;
+  const std::complex<deviceFP> *loadedField;
+  const deviceFP *materialPhase;
+  void operator()(const uint32_t i) const {
+    const int64_t h = 1 + i % (grid[0].n_freq - 1);
+    const int64_t j = i / (grid[0].n_freq - 1);
+    const int64_t idx = h + j * (grid[0].n_freq);
+    const deviceFP f = h * grid[0].frequency_step;
+    const deviceFP f_delta = f - p[0].frequency;
+    const deviceFP w = twoPi<deviceFP>() * f_delta;
+
+    // supergaussian pulse spectrum, if no input pulse specified
+    std::complex<deviceFP> specfac = std::complex<deviceFP>(
+        -std::pow(f_delta / p[0].bandwidth, p[0].sgOrder),
+        0.0f);
+
+    if (std::isnan(materialPhase[h])) {
+      field[idx] = std::complex<deviceFP>{};
+      field[idx + grid[0].n_grid_complex] = std::complex<deviceFP>{};
+      return;
+    }
+    std::complex<deviceFP> specphase = std::complex<deviceFP>(
+        0.0f,
+        -(p[0].cep +
+          twoPi<deviceFP>() * f * (p[0].delay - 0.5f * grid[0].dt * grid[0].n_time) +
+          0.5f * p[0].gdd * w * w + sixth<deviceFP>() * p[0].tod * w * w * w +
+          materialPhase[h]));
+    specfac = std::exp(specfac + specphase);
+
+    if (hasLoadedField) {
+      specfac = loadedField[h] * std::exp(specphase);
+    }
+    std::complex<deviceFP> ne, no;
+    sellmeierDevice(ne, no, grid[0], f, grid[0].crystal_theta,
+                    grid[0].crystal_phi, grid[0].crystal_axes, grid[0].sellmeier_type);
+
+    if (complex_isnan(ne) || complex_isnan(no)) {
+      field[idx] = std::complex<deviceFP>{};
+      field[idx + grid[0].n_grid_complex] = std::complex<deviceFP>{};
+      return;
+    }
+
+
+    std::complex<deviceFP> total_field(0.0f, 0.0f);
+    deviceFP net_r = 0.0f;
+    deviceFP net_weight = 0.0f;
+    const deviceFP ko = twoPi<deviceFP>() * no.real() * f / lightC<deviceFP>();
+    for(int mode_index = 0; mode_index < p[0].beam_spec.relevant_modes; mode_index++){
+        deviceFP f_series = 1e-12f * f_delta;
+        deviceFP beamwaist = p[0].beam_spec.waist[mode_index][0] + p[0].beamwaist;
+        deviceFP x_offset = p[0].beam_spec.x_offset[mode_index][0] + p[0].x_offset;
+        deviceFP z_offset = p[0].beam_spec.z_offset[mode_index][0] + p[0].z_offset;
+        deviceFP angle_x = p[0].beam_spec.angle_x[mode_index][0] + p[0].angle_x_offset;
+        deviceFP mode_weight = p[0].beam_spec.weight[mode_index];
+        deviceFP mode_phase = p[0].beam_spec.phase[mode_index];
+        for(int expansion_index = 1; expansion_index < p[0].beam_spec.relevant_expansion; expansion_index++){
+            beamwaist += p[0].beam_spec.waist[mode_index][expansion_index] * f_series;
+            x_offset += p[0].beam_spec.x_offset[mode_index][expansion_index] * f_series;
+            z_offset += p[0].beam_spec.z_offset[mode_index][expansion_index] * f_series;
+            angle_x += p[0].beam_spec.angle_x[mode_index][expansion_index] * f_series;
+            f_series *= 1e-12f * f_delta;
+        }
+
+        const deviceFP zR = vPi<deviceFP>() * beamwaist * beamwaist *
+                            no.real() * f / lightC<deviceFP>();
+
+        const deviceFP rB =
+            (x_offset - grid[0].dx * (-0.5f * grid[0].n_space_x + (deviceFP)j) -
+             0.25f * grid[0].dx);
+        const deviceFP r = rB * std::cos(angle_x) -
+                           z_offset * std::sin(angle_x);
+        const deviceFP z = rB * std::sin(angle_x) +
+                           z_offset * std::cos(angle_x);
+
+        const deviceFP wz =
+            beamwaist * std::sqrt(1.0f + (z * z / (zR * zR)));
+        const deviceFP Rz =
+            (z != 0.0f) ? z * (1.0f + (zR * zR / (z * z))) : 1.0e15f;
+        const deviceFP phi = std::atan(z / zR);
+        std::complex<deviceFP> mode_field =
+            std::complex<deviceFP>(0.0f, 1.0f) *
+                (ko * (z - z_offset) + ko * r * r / (2.0f * Rz) - phi + mode_phase) -
+            r * r / (wz * wz);
+        mode_field = complex_isnan(mode_field) ? std::complex<deviceFP>{}
+                              : (mode_weight * beamwaist / wz) * std::exp(mode_field);
+
+        switch(p[0].beam_spec.basis){
+            // in 2D mode, phi is not calculated or used
+            case BeamBasis::laguerre:
+                mode_field *=
+                    deviceFP(std::pow(std::abs(r) * sqrtTwo<deviceFP>() / wz, std::abs(p[0].beam_spec.upper[mode_index]))
+                    * laguerre_prefactor<deviceFP>(p[0].beam_spec.lower[mode_index], static_cast<uint32_t>(abs(p[0].beam_spec.upper[mode_index])))
+                    * generalized_laguerre<deviceFP>(2.0f * r * r / (wz * wz), abs(p[0].beam_spec.upper[mode_index]), p[0].beam_spec.lower[mode_index]))
+                    * std::exp(std::complex<deviceFP>(0.0f, p[0].beam_spec.upper[mode_index] + 2 * p[0].beam_spec.lower[mode_index]) * phi);
+                break;
+            case BeamBasis::hermite:
+                // in 2D mode, no use of m
+                mode_field *= hermite(2.0f * r/wz, p[0].beam_spec.lower[mode_index])
+                    * std::exp(std::complex<deviceFP>(0.0f, (p[0].beam_spec.lower[mode_index] + p[0].beam_spec.upper[mode_index]) * phi));
+                break;
+        }
+        total_field += mode_field * p[0].beam_spec.weight[mode_index];
+        net_r += r * p[0].beam_spec.weight[mode_index];
+        net_weight += p[0].beam_spec.weight[mode_index];
+    }
+    total_field *= specfac;
+    field[idx] = std::complex<deviceFP>(std::cos(p[0].polarizationAngle),
+                             -p[0].circularity *
+                                 std::sin(p[0].polarizationAngle)) *
+               total_field;
+    field[idx + grid[0].n_grid_complex] =
+        std::complex<deviceFP>(std::sin(p[0].polarizationAngle),
+                      p[0].circularity *
+                          std::cos(p[0].polarizationAngle)) *
+        total_field;
+    if (complex_isnan(field[idx]))
+      field[idx] = std::complex<deviceFP>{};
+    if (complex_isnan(field[idx + grid[0].n_grid_complex]))
+      field[idx + grid[0].n_grid_complex] = std::complex<deviceFP>{};
+    deviceFP pointEnergy =
+        std::abs(net_r/net_weight) *
+        (modulus_squared(field[idx]) + modulus_squared(field[idx + grid[0].n_grid_complex]));
+    pointEnergy *= 2.0f * vPi<deviceFP>() * lightC<deviceFP>() *
+                   eps0<deviceFP>() * grid[0].dx * grid[0].dt;
+    // two factors of two cancel here - there should be one for the missing
+    // frequency plane, but the sum is over x instead of r
+    // accordingly we already multiplied by two
+    pulseSum[0].add(pointEnergy);
+  }
+};
+template class BeamGenerationKernel2D<float>;
+template class BeamGenerationKernel2D<double>;
+
+template <std::floating_point deviceFP>
 struct MaterialPhaseKernel {
   const deviceFP df;
   const int64_t Ntime;
@@ -679,13 +874,30 @@ struct MaterialPhaseKernel {
                                              0, sellmeierEquation);
     sellmeierDevice(ne, n0m, material_grid[0], f0 - 1.0e11f, {}, {},
                                              0, sellmeierEquation);
-    no0 = no0 + f0 * (n0p - n0m) / static_cast<deviceFP>(2.0e11f);
+    no0 = no0 + f0 * (n0p - n0m) / deviceFP(2.0e11f);
     phase1[i] = thickness * twoPi<deviceFP>() * f * (no.real() - no0.real()) /
                 lightC<deviceFP>();
   }
 };
 template struct MaterialPhaseKernel<float>;
 template struct MaterialPhaseKernel<double>;
+
+template <std::floating_point deviceFP>
+struct AddBeamNormalizedKernel {
+  const deviceFP *rawSum;
+  deviceFP* field;
+  const deviceFP pulse_energy_over_n_time;
+  deviceFP* target_field;
+  void operator()(const uint32_t i) const {
+    field[i] *=
+        std::sqrt(pulse_energy_over_n_time / rawSum[0]);
+    target_field[i] += field[i];
+  }
+};
+template struct AddBeamNormalizedKernel<float>;
+template struct AddBeamNormalizedKernel<double>;
+
+
 
 template<std::floating_point T>
 static void add_pulse_to_field_arrays(
@@ -701,22 +913,53 @@ static void add_pulse_to_field_arrays(
     		= device.create_buffer_from_vec(
     		std::span{&pulse_dev_type,1});
 		auto material_grid = alloc.grid;
-		material_grid.sellmeier_coefficients = params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients;
+		for(int i=0; i<params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients.size(); i++){
+		    material_grid.sellmeier_coefficients[i] = params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients[i];
+		}
+
 		auto material_coeffs = device.create_buffer_from_vec(std::span{&material_grid, 1});
 		auto sellmeier_medium = device.create_buffer_from_vec(params.crystalDatabase[params.materialIndex].sellmeierCoefficients);
 		auto material_phase = device.create_buffer(alloc.grid.n_freq*sizeof(T));
 		material_phase.zero();
+		auto pulse_sum = device.create_buffer(sizeof(T));
+		pulse_sum.zero();
 
-		device.launch_kernel<64>(MaterialPhaseKernel<T>{
+
+		device.launch_kernel<1>(MaterialPhaseKernel<T>{
 		    .df = alloc.grid.frequency_step,
 			.Ntime = alloc.grid.n_time,
-			.material_grid = material_coeffs.as<GridDescription<T>(),
-			.f0 = pulse.frequency,
-			.thickness = pulse.phaseMaterialThickness,
+			.material_grid = material_coeffs.template as<GridDescription<T>>(),
+			.f0 = static_cast<T>(pulse.frequency),
+			.thickness = static_cast<T>(pulse.phaseMaterialThickness),
 			.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
 			.phase1 = material_phase.template as<T>()
-		});
+		},
+		alloc.grid.n_freq);
 
+		//TODO: loaded field
+
+		if(alloc.grid.is_3d){
+		    //TODO: 3D version
+		} else {
+		    device.launch_kernel<64>(BeamGenerationKernel2D<T>{
+						.field=alloc.workspace.template as<std::complex<T>>(),
+						.p = pulse_buffer.template as<Pulse<T>>(),
+						.pulseSum = pulse_sum.template as<vpp::Atomic<T>>(),
+						.hasLoadedField = false,
+						.loadedField = alloc.field_freq_next.template as<std::complex<T>>(),
+						.materialPhase = material_phase.template as<T>()
+						},alloc.grid.n_blocks/2);
+		}
+		alloc.d2z_1d.backward(alloc.workspace, alloc.polarization_time);
+		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
+    		    .rawSum = pulse_sum.template as<T>(),
+    			.field = alloc.polarization_time.template as<T>(),
+    			.pulse_energy_over_n_time = static_cast<T>(pulse.energy/static_cast<double>(alloc.grid.n_time)),
+                .target_field = alloc.field_time.template as<T>()
+    		},
+    		alloc.grid.n_blocks*2);
+
+		alloc.d2z.forward(alloc.field_time, alloc.field_freq);
 }
 
 template <std::floating_point F>
@@ -749,23 +992,16 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 			if (params.pulse1FileType == 3) {
 				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid1);
 			}
+
 			else {
-				// addPulseToFieldArrays(
-				// 	d,
-				// 	d.cParams->pulse1,
-				// 	d.cParams->field1IsAllocated,
-				// 	d.cParams->loadedField1);
+			    add_pulse_to_field_arrays(device, params.pulse1, params, allocation);
 			}
 
 			if (params.pulse2FileType == 3) {
 				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid2);
 			}
 			else {
-				// addPulseToFieldArrays(
-				// 	d,
-				// 	d.cParams->pulse2,
-				// 	d.cParams->field2IsAllocated,
-				// 	d.cParams->loadedField2);
+			    add_pulse_to_field_arrays(device, params.pulse2, params, allocation);
 			}
 
 		}

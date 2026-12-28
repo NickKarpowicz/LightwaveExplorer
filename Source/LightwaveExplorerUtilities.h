@@ -11,10 +11,8 @@
 #include "DataStructures.hpp"
 #include <miniz.h>
 
-static const unsigned int threadsPerBlock = 64;
-static const unsigned int minGridDimension = 8;
-
-
+static constexpr unsigned int threadsPerBlock = 64;
+static constexpr unsigned int minGridDimension = 8;
 std::string     getBasename(const std::string& fullPath);
 double          cModulusSquared(const std::complex<double>& x);
 std::size_t     findParenthesesClosure(std::string& a);

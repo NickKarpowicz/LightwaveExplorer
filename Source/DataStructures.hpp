@@ -731,8 +731,8 @@ struct BeamSpecification {
     BeamBasis basis = BeamBasis::hermite;
     int relevant_modes = 1;
     int relevant_expansion = 1;
-    std::uint16_t lower[number_of_modes] = {};
-    std::int16_t upper[number_of_modes] = {};
+    std::uint32_t lower[number_of_modes] = {};
+    int upper[number_of_modes] = {};
     T weight[number_of_modes] = { 1 };
     T phase[number_of_modes] = {};
     T waist[number_of_modes][max_expansion_order] = {};
@@ -811,8 +811,8 @@ struct BeamSpecification {
         for(int mode_idx=0; mode_idx<relevant_modes; mode_idx++){
             int current_expansion = std::min((static_cast<int>(data[mode_idx].size()) - 4) / 7, max_expansion_order);
             relevant_expansion = std::max(relevant_expansion, current_expansion);
-            lower[mode_idx] = static_cast<std::uint16_t>(data[mode_idx][0]);
-            upper[mode_idx] = static_cast<std::int16_t>(data[mode_idx][1]);
+            lower[mode_idx] = static_cast<std::uint32_t>(data[mode_idx][0]);
+            upper[mode_idx] = static_cast<int>(data[mode_idx][1]);
             weight[mode_idx] = static_cast<T>(data[mode_idx][2]);
             phase[mode_idx] = static_cast<T>(data[mode_idx][3]);
             for(int expansion_idx=0; expansion_idx<current_expansion; expansion_idx++){
