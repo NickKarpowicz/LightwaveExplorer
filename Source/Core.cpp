@@ -119,6 +119,6 @@ int main(){
 	std::cout << "Finished after " <<
 		1e-6 * (double)(std::chrono::duration_cast<std::chrono::microseconds>(simulationTimerEnd - simulationTimerBegin).count())
 		<< "s" << std::endl;
-	//theSim.saveDataSet();
+	theSim.saveDataSet();
 	return 0;
 }

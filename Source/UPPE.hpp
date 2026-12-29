@@ -865,9 +865,9 @@ struct MaterialPhaseKernel {
     // give phase shift relative to group velocity (approximated
     //  with low-order finite difference) so the pulse doesn't move
     std::complex<deviceFP> ne, no, no0, n0p, n0m;
-    sellmeierDevice(ne, no, material_grid[0], f, {}, {}, 0,
+    sellmeierDevice(ne, no, material_grid[0], f, {}, {}, 0.0f,
                                              sellmeierEquation);
-    sellmeierDevice(ne, no0, material_grid[0], f0, {}, {}, 0,
+    sellmeierDevice(ne, no0, material_grid[0], f0, {}, {}, 0.0f,
                                              sellmeierEquation);
     sellmeierDevice(ne, n0p, material_grid[0], f0 + 1.0e11f, {}, {},
                                              0, sellmeierEquation);
@@ -1066,18 +1066,15 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 		// );
 	}
 	//take final spectra and transfer the results to the CPU
-	// d.deviceMemcpy(
-	// 	(*sCPU).EkwOut,
-	// 	d.s->gridEFrequency1,
-	// 	2 * d.s->NgridC * sizeof(std::complex<double>),
-	// 	CopyType::ToHost);
-	// d.fft(d.s->gridEFrequency1, d.s->gridETime1, DeviceFFT::Z2D);
+	allocation.field_freq.copy_to_vec(std::span{params.EkwOut, static_cast<size_t>(2*params.NgridC)});
+	allocation.d2z.backward(allocation.field_time, allocation.field_freq);
 	// d.deviceLaunch(
 	// 	(int)(d.s->Ngrid / minGridDimension),
 	// 	2 * minGridDimension,
 	// 	multiplyByConstantKernelD{
 	// 		d.s->gridETime1,
 	// 		static_cast<F>(1.0 / d.s->Ngrid) });
+	allocation.field_time.copy_to_vec(std::span{params.ExtOut, static_cast<size_t>(2*params.Ngrid)});
 	// d.deviceMemcpy(
 	// 	(*sCPU).ExtOut,
 	// 	d.s->gridETime1,
