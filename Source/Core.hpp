@@ -19,8 +19,6 @@ uint32_t solve(SimulationBatch& batch_parameters){
     Allocation<F, vpp::VulkanBuffer> allocation(batch_parameters.base(), device);
     for(auto&& [m, s] : std::views::zip(batch_parameters.mutexes, batch_parameters.parameters)){
         std::lock_guard<std::shared_mutex> lock(m);
-        std::println("Got a mutex!");
-        std::println("theta: {}", s.crystalTheta);
         solve_uppe<float, Device>(device,s, allocation);
     }
     return 0u;

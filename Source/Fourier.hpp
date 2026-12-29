@@ -156,9 +156,8 @@ struct VulkanFourier{
             vk_command_pool(static_cast<VkCommandPool>(device.context->command_pool)),
             configuration({}),
             app({}) {
-                uint64_t dim = 1;
-                if(size_y>1) dim = 2;
-                if(size_z>1) dim = 3; //I'm assuming size_y != 1
+                uint64_t dim =  size_y > 1u ? (size_z > 1u ? 3u : 2u) : 1u;
+                if(size_z>1u) dim = 3u; //I'm assuming size_y != 1
                 configuration.physicalDevice = &vk_physical_device;
                 configuration.device = &vk_device;
                 configuration.queue = &vk_queue;
@@ -169,11 +168,18 @@ struct VulkanFourier{
                 configuration.size[1] = dim > 1 ? size_y : 0;
                 configuration.size[2] = dim > 2 ? size_z : 0;
                 configuration.numberBatches = batch;
-                configuration.bufferSize = &result_buffer_size;
-                configuration.inputBufferSize = &buffer_size;
+                configuration.bufferSize = &buffer_size;
+                configuration.inputBufferSize = &result_buffer_size;
                 configuration.performR2C = kind == FourierKind::R2C ? 1 : 0;
                 configuration.doublePrecision = sizeof(F) == 8 ? 1 : 0;
                 configuration.isInputFormatted=1;
+                // configuration.inputBufferStride[0] = size_x;
+                // configuration.inputBufferStride[1] = size_x * size_y;
+                // configuration.inputBufferStride[2] = size_x * size_y * size_z;
+                // configuration.bufferStride[0] = configuration.size[0]/2+1;
+                // configuration.bufferStride[1] = configuration.bufferStride[0]*configuration.size[1];
+                // configuration.bufferStride[2] = configuration.bufferStride[1]*configuration.size[2];
+
                 VkFFTResult result = initializeVkFFT(&app, configuration);
             }
     void forward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){

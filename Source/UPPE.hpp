@@ -724,7 +724,7 @@ public:
     const uint32_t h = 1 + i % (grid[0].n_freq - 1);
     const uint32_t j = i / (grid[0].n_freq - 1);
     const uint32_t idx = h + j * (grid[0].n_freq);
-    const deviceFP f = h * grid[0].frequency_step;
+    const deviceFP f = static_cast<deviceFP>(h) * grid[0].frequency_step;
     const deviceFP f_delta = f - p[0].frequency;
     const deviceFP w = twoPi<deviceFP>() * f_delta;
 
@@ -735,17 +735,16 @@ public:
 
     specfac = complex_isnan(specfac) ? std::complex<deviceFP>() : specfac;
 
-    if (std::isnan(materialPhase[h])) {
-      field[idx] = std::complex<deviceFP>{};
-      field[idx + grid[0].n_grid_complex] = std::complex<deviceFP>{};
-      return;
-    }
+    // if (std::isnan(materialPhase[h])) {
+    //   field[idx] = std::complex<deviceFP>{};
+    //   field[idx + grid[0].n_grid_complex] = std::complex<deviceFP>{};
+    //   return;
+    // }
     std::complex<deviceFP> specphase = std::complex<deviceFP>(
         0.0f,
         -(p[0].cep +
           twoPi<deviceFP>() * f * (p[0].delay - 0.5f * grid[0].dt * grid[0].n_time) +
-          0.5f * p[0].gdd * w * w + sixth<deviceFP>() * p[0].tod * w * w * w +
-          materialPhase[h]));
+          0.5f * p[0].gdd * w * w + sixth<deviceFP>() * p[0].tod * w * w * w ));//+materialPhase[h]));
     specfac = std::exp(specfac + specphase);
 
     //pulseSum[0].add(std::abs(specfac));
@@ -767,6 +766,7 @@ public:
     deviceFP net_r = 0.0f;
     deviceFP net_weight = 0.0f;
     const deviceFP ko = twoPi<deviceFP>() * no.real() * f / lightC<deviceFP>();
+    //int mode_index = 0;
     for(int mode_index = 0; mode_index < p[0].beam_spec.relevant_modes; mode_index++){
         deviceFP f_series = 1e-12f * f_delta;
         deviceFP beamwaist = p[0].beam_spec.waist[mode_index][0] + p[0].beamwaist;
@@ -783,6 +783,7 @@ public:
             f_series *= 1e-12f * f_delta;
         }
 
+        if(i==0)pulseSum[0].add((deviceFP)grid[0].dx);
         const deviceFP zR = vPi<deviceFP>() * beamwaist * beamwaist *
                             no.real() * f / lightC<deviceFP>();
 
@@ -824,7 +825,7 @@ public:
         total_field += mode_field * p[0].beam_spec.weight[mode_index];
         net_r += r * p[0].beam_spec.weight[mode_index];
         net_weight += p[0].beam_spec.weight[mode_index];
-    }
+        }
     total_field *= specfac;
     field[idx] = std::complex<deviceFP>(std::cos(p[0].polarizationAngle),
                              -p[0].circularity *
@@ -847,7 +848,7 @@ public:
     // two factors of two cancel here - there should be one for the missing
     // frequency plane, but the sum is over x instead of r
     // accordingly we already multiplied by two
-    pulseSum[0].add(pointEnergy);
+    //pulseSum[0].add(pointEnergy);
   }
 };
 template class BeamGenerationKernel2D<float>;
@@ -939,7 +940,6 @@ static void add_pulse_to_field_arrays(
 		if(alloc.grid.is_3d){
 		    //TODO: 3D version
 		} else {
-
 		    device.launch_kernel<64>(BeamGenerationKernel2D<T>{
 						.field=alloc.workspace.template as<std::complex<T>>(),
 						.p = alloc.pulse_spec.template as<Pulse<T>>(),
@@ -949,9 +949,7 @@ static void add_pulse_to_field_arrays(
 						.materialPhase = alloc.phase.template as<T>(),
 						.hasLoadedField = false
 						},alloc.grid.n_blocks/2);
-
 		}
-
 
 		device.go();
 		device.wait();
@@ -978,6 +976,7 @@ static void add_pulse_to_field_arrays(
 		alloc.d2z.forward(alloc.field_time, alloc.field_freq);
 		device.go();
 		device.wait();
+		std::println("testvar {}", params.rStep);
 		std::println("sum: {}", alloc.sum.template to_vec<T>()[0]);
 }
 
@@ -1001,9 +1000,22 @@ static void copy_from_device_buffer(vpp::VulkanBuffer& device_buffer, std::compl
         device_buffer.copy_to_vec(std::span{buffer, dim});
     }
     else{
-        std::vector<std::complex<F>> stage = device_buffer.to_vec<std::complex<F>>();
+        auto stage = device_buffer.to_vec<std::complex<F>>();
         for(size_t i{}; i<dim; i++){
-            buffer[i] = static_cast<std::complex<double>>(stage[i]);
+            buffer[i] = std::complex<double>(static_cast<double>(stage[i].real()), static_cast<double>(stage[i].imag()));
+        }
+    }
+}
+
+template <std::floating_point F>
+static void copy_from_device_buffer(vpp::VulkanBuffer& device_buffer, double* buffer, const size_t dim){
+    if constexpr(std::is_same_v<double,F>){
+        device_buffer.copy_to_vec(std::span{buffer, dim});
+    }
+    else{
+        auto stage = device_buffer.to_vec<F>();
+        for(size_t i{}; i<dim; i++){
+            buffer[i] = static_cast<double>(stage[i]);
         }
     }
 }
@@ -1013,33 +1025,25 @@ template <std::floating_point F, vpp::Device Device>
 static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& allocation, SimulationParameterSet& params, bool is_follower_in_sequence = false, bool is_reinjecting = false){
 
 		if (!is_follower_in_sequence || is_reinjecting) {
-			if (is_reinjecting) {
+			if (!is_reinjecting) {
 			    allocation.field_time.zero();
 			}
 			else {
 			    copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2);
-				device.go();
-				device.wait();
 				allocation.d2z.forward(allocation.field_time, allocation.field_freq);
-				device.go();
-				device.wait();
 			}
-
 			if (params.pulse1FileType == 3) {
 				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid1);
 			}
-
 			else {
 			    add_pulse_to_field_arrays(device, params.pulse1, params, allocation);
 			}
-
 			if (params.pulse2FileType == 3) {
 				//addPreviousGridToFieldArrays(d, d.cParams->loadedFullGrid2);
 			}
 			else {
 			    add_pulse_to_field_arrays(device, params.pulse2, params, allocation);
 			}
-
 		}
 		else {
     		copy_to_device_buffer<F>(allocation.field_time, params.ExtOut, allocation.grid.n_grid_real * 2);
@@ -1055,7 +1059,7 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 		}
 
 		//Copy the field into the temporary array
-		allocation.field_freq_next.copy(allocation.field_freq,2*allocation.grid.n_grid_complex*sizeof(std::complex<F>));
+		allocation.field_freq_next.copy(allocation.field_freq);
 
 
 		//set the propagation grids how they should be at the beginning of the next step
@@ -1078,7 +1082,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 		//return solveFDTD(d, sCPU, 5, 0, 1e-6, 1e-6);
 	}
 	//prepare the propagation arrays
-	prepare_grids(device, allocation);
+	//prepare_grids(device, allocation);
 	prepare_fields(device, allocation, params);
 	//canary pointer was here - better way?
 
@@ -1111,7 +1115,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	copy_from_device_buffer<F>(allocation.field_freq, params.EkwOut, static_cast<size_t>(2*params.NgridC));
 	device.go();
 	device.wait();
-	allocation.d2z.backward(allocation.field_time, allocation.field_freq);
+	allocation.d2z.backward(allocation.field_freq, allocation.field_time);
 	// d.deviceLaunch(
 	// 	(int)(d.s->Ngrid / minGridDimension),
 	// 	2 * minGridDimension,
@@ -1120,7 +1124,8 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	// 		static_cast<F>(1.0 / d.s->Ngrid) });
 	device.go();
 	device.wait();
-	allocation.field_time.copy_to_vec(std::span{params.ExtOut, static_cast<size_t>(2*params.Ngrid)});
+	copy_from_device_buffer<F>(allocation.polarization_time, params.ExtOut, 2*params.Ngrid);
+	//allocation.field_time.copy_to_vec(std::span{params.ExtOut, static_cast<size_t>(2*params.Ngrid)});
 	// d.deviceMemcpy(
 	// 	(*sCPU).ExtOut,
 	// 	d.s->gridETime1,
