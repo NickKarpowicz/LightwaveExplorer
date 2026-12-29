@@ -119,29 +119,18 @@ class LoadedInputData {
 
 template <std::floating_point T>
 struct GridDescription{
-    std::complex<T> n0 = 0.0;
-    //fixed length arrays
-    PlasmaParameters<T> plasma_params = {}; //[dt^2 * e^2/m * nonlinearAbsorptionStrength, gamma]
-    T chi2_tensor[18] = { 0 };
-    T chi3_tensor[81] = { 0 };
-    T reference_frequencies[7] = { 0 };
-    T rotation_forward[9] = { 0 };
-    T rotation_backward[9] = { 0 };
-    T sellmeier_coefficients[66] = { 0 };
-    NonlinearPropertyFlags nonlinear_switches{};
-
-    bool is_cylindric = 0;
-    bool is_3d = 0;
-    bool has_plasma = 0;
-    bool is_nonlinear = 0;
-    bool uses_millers_rule = 0;
-    bool force_linear = 0;
-    int64_t n_time = 0;
-    int64_t n_freq = 0;
-    int64_t n_space_x = 0;
-    int64_t n_space_y = 0;
-    int64_t n_grid_real = 0;
-    int64_t n_grid_complex = 0;
+    uint32_t is_cylindric = 0;
+    uint32_t is_3d = 0;
+    uint32_t has_plasma = 0;
+    uint32_t is_nonlinear = 0;
+    uint32_t uses_millers_rule = 0;
+    uint32_t force_linear = 0;
+    uint32_t n_time = 0;
+    uint32_t n_freq = 0;
+    uint32_t n_space_x = 0;
+    uint32_t n_space_y = 0;
+    uint32_t n_grid_real = 0;
+    uint32_t n_grid_complex = 0;
     T fft_normalization = 0;
     int crystal_axes = 0;
     int sellmeier_type = 0;
@@ -158,6 +147,16 @@ struct GridDescription{
     int n_thread = 0;
     int n_blocks_complex = 0;
     int n_blocks = 0;
+    T chi2_tensor[18] = { 0 };
+    T chi3_tensor[81] = { 0 };
+    T reference_frequencies[7] = { 0 };
+    T rotation_forward[9] = { 0 };
+    T rotation_backward[9] = { 0 };
+    T sellmeier_coefficients[66] = { 0 };
+    NonlinearPropertyFlags nonlinear_switches{};
+    std::complex<T> n0 = 0.0;
+    //fixed length arrays
+    PlasmaParameters<T> plasma_params = {}; //[dt^2 * e^2/m * nonlinearAbsorptionStrength, gamma]
 };
 //Simulation parameter class containing the complete description of the running simulation
 //intended only to be present on the CPU, as certain contents (std::array, std::string) can not
