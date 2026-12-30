@@ -921,8 +921,6 @@ static void add_pulse_to_field_arrays(
 		alloc.sum.zero();
 		alloc.workspace.zero();
 		alloc.polarization_time.zero();
-		device.go();
-		device.wait();
 		device.launch_kernel<1>(MaterialPhaseKernel<T>{
 		    .df = alloc.grid.frequency_step,
 			.f0 = static_cast<T>(pulse.frequency),
@@ -1073,6 +1071,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	}
 	//prepare the propagation arrays
 	prepare_grids(device, allocation);
+	device.go();
 	prepare_fields(device, allocation, params);
 	//canary pointer was here - better way?
 
