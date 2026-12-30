@@ -164,7 +164,6 @@ struct VulkanFourier{
             configuration_fwd({}),
             app_fwd({}),
             app_bwd({}) {
-                std::println("sizex {}, sizey {}, sizez {}", size_x, size_y, size_z);
                 uint64_t dim =  size_y > 1u ? (size_z > 1u ? 3u : 2u) : 1u;
                 configuration_fwd.physicalDevice = &vk_physical_device;
                 configuration_fwd.device = &vk_device;
@@ -177,17 +176,15 @@ struct VulkanFourier{
                 configuration_fwd.size[2] = dim > 2 ? size_z : 0;
                 configuration_fwd.numberBatches = batch;
                 configuration_fwd.bufferSize = &time_buffer_size;
-
-
                 configuration_fwd.performR2C = 1;//kind == FourierKind::R2C ? 1 : 0;
                 configuration_fwd.doublePrecision = sizeof(F) == 8 ? 1 : 0;
                 configuration_fwd.isInputFormatted=0;
-
                 configuration_bwd = configuration_fwd;
                 configuration_bwd.isOutputFormatted=1;
                 configuration_bwd.outputBufferSize = &freq_buffer_size;
+                configuration_bwd.makeInversePlanOnly=1;
                 configuration_fwd.inputBufferSize = &freq_buffer_size;
-
+                configuration_fwd.makeForwardPlanOnly=1;
                 configuration_fwd.isInputFormatted=1;
                 configuration_fwd.fence=&vk_fence2;
                 VkFFTResult result = initializeVkFFT(&app_bwd, configuration_bwd);
