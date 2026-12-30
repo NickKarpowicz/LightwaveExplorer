@@ -783,7 +783,7 @@ public:
             f_series *= 1e-12f * f_delta;
         }
 
-        if(i==0)pulseSum[0].add((deviceFP)grid[0].dx);
+        //if(i==0)pulseSum[0].add((deviceFP)grid[0].dx);
         const deviceFP zR = vPi<deviceFP>() * beamwaist * beamwaist *
                             no.real() * f / lightC<deviceFP>();
 
@@ -848,7 +848,7 @@ public:
     // two factors of two cancel here - there should be one for the missing
     // frequency plane, but the sum is over x instead of r
     // accordingly we already multiplied by two
-    //pulseSum[0].add(pointEnergy);
+    pulseSum[0].add(pointEnergy);
   }
 };
 template class BeamGenerationKernel2D<float>;
@@ -921,6 +921,7 @@ static void add_pulse_to_field_arrays(
 		alloc.phase.zero();
 		alloc.sum.zero();
 		alloc.workspace.zero();
+		alloc.polarization_time.zero();
 		device.go();
 		device.wait();
 		device.launch_kernel<1>(MaterialPhaseKernel<T>{
@@ -950,9 +951,9 @@ static void add_pulse_to_field_arrays(
 						.hasLoadedField = false
 						},alloc.grid.n_blocks/2);
 		}
-
 		device.go();
 		device.wait();
+
 		alloc.d2z_1d.backward(alloc.workspace, alloc.polarization_time);
 
 		// device.go();
@@ -961,7 +962,9 @@ static void add_pulse_to_field_arrays(
 		// std::println("Full field {}", test);
 		device.go();
 		device.wait();
-
+		auto workvec = alloc.polarization_time.template to_vec<float>();
+		std::println("workspace: {}", workvec);
+		std::println("nt: {}, nx: {}, nfreq: {}, ngridc: {}", alloc.grid.n_time, alloc.grid.n_space_x, alloc.grid.n_freq, alloc.grid.n_grid_complex);
 
 		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
     		    .rawSum = alloc.sum.template as<T>(),
@@ -1077,7 +1080,6 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 
 template <std::floating_point F, vpp::Device Device>
 uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
-    std::println("Got grid description: n_grid_real is {}", allocation.grid.n_grid_real);
     if (params.isFDTD) {
 		//return solveFDTD(d, sCPU, 5, 0, 1e-6, 1e-6);
 	}
@@ -1124,7 +1126,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	// 		static_cast<F>(1.0 / d.s->Ngrid) });
 	device.go();
 	device.wait();
-	copy_from_device_buffer<F>(allocation.polarization_time, params.ExtOut, 2*params.Ngrid);
+	copy_from_device_buffer<F>(allocation.field_time, params.ExtOut, 2*params.Ngrid);
 	//allocation.field_time.copy_to_vec(std::span{params.ExtOut, static_cast<size_t>(2*params.Ngrid)});
 	// d.deviceMemcpy(
 	// 	(*sCPU).ExtOut,

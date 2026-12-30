@@ -1,6 +1,7 @@
 #pragma once
 #include "vkFFT.h" // IWYU pragma: keep
 #include "pocketfft_hdronly.h"
+#include "vkFFT/vkFFT_Structs/vkFFT_Structs.h"
 #include <cstddef>
 #include <vpp/vpp.hpp>
 #include <concepts>
@@ -156,8 +157,8 @@ struct VulkanFourier{
             vk_command_pool(static_cast<VkCommandPool>(device.context->command_pool)),
             configuration({}),
             app({}) {
+                std::println("sizex {}, sizey {}, sizez {}", size_x, size_y, size_z);
                 uint64_t dim =  size_y > 1u ? (size_z > 1u ? 3u : 2u) : 1u;
-                if(size_z>1u) dim = 3u; //I'm assuming size_y != 1
                 configuration.physicalDevice = &vk_physical_device;
                 configuration.device = &vk_device;
                 configuration.queue = &vk_queue;
@@ -170,30 +171,30 @@ struct VulkanFourier{
                 configuration.numberBatches = batch;
                 configuration.bufferSize = &buffer_size;
                 configuration.inputBufferSize = &result_buffer_size;
-                configuration.performR2C = kind == FourierKind::R2C ? 1 : 0;
+                configuration.outputBufferSize = &result_buffer_size;
+                configuration.performR2C = 1;//kind == FourierKind::R2C ? 1 : 0;
                 configuration.doublePrecision = sizeof(F) == 8 ? 1 : 0;
-                configuration.isInputFormatted=1;
-                // configuration.inputBufferStride[0] = size_x;
-                // configuration.inputBufferStride[1] = size_x * size_y;
-                // configuration.inputBufferStride[2] = size_x * size_y * size_z;
-                // configuration.bufferStride[0] = configuration.size[0]/2+1;
-                // configuration.bufferStride[1] = configuration.bufferStride[0]*configuration.size[1];
-                // configuration.bufferStride[2] = configuration.bufferStride[1]*configuration.size[2];
-
+                //configuration.isInputFormatted=1;
+                configuration.isOutputFormatted=1;
                 VkFFTResult result = initializeVkFFT(&app, configuration);
+                if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
             }
     void forward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){
         VkFFTLaunchParams launch{};
+        launch.outputBuffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
         launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
-        launch.buffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
+        launch.buffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
         launch.commandBuffer = device.get_raw_active_command_buffer();
         VkFFTResult result = VkFFTAppend(&app,-1,&launch);
+        if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
     }
     void backward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){
         VkFFTLaunchParams launch{};
-        launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
-        launch.buffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
+        launch.outputBuffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
+        //launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
+        launch.buffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
         launch.commandBuffer = device.get_raw_active_command_buffer();
         VkFFTResult result = VkFFTAppend(&app,1,&launch);
+        if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
     }
 };
