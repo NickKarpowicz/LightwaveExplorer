@@ -1076,6 +1076,15 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 		return;
 }
 
+template <std::floating_point deviceFP>
+struct MultiplyByConstantKernelD {
+  deviceFP *A;
+  const deviceFP val;
+  void operator()(const int64_t i) const { A[i] *= val; }
+};
+template struct MultiplyByConstantKernelD<float>;
+template struct MultiplyByConstantKernelD<double>;
+
 template <std::floating_point F, vpp::Device Device>
 uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
     if (params.isFDTD) {
@@ -1116,6 +1125,11 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	device.go();
 	device.wait();
 	allocation.d2z.backward(allocation.field_freq, allocation.field_time);
+	device.template launch_kernel<minGridDimension>(
+	    MultiplyByConstantKernelD<F>{
+    	    .A = allocation.field_time.template as<F>(),
+    		.val = static_cast<F>(1.0/static_cast<double>(allocation.grid.n_grid_real))
+    	},allocation.grid.n_grid_real/minGridDimension);
 	// d.deviceLaunch(
 	// 	(int)(d.s->Ngrid / minGridDimension),
 	// 	2 * minGridDimension,
