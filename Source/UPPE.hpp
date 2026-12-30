@@ -962,9 +962,7 @@ static void add_pulse_to_field_arrays(
 		// std::println("Full field {}", test);
 		device.go();
 		device.wait();
-		auto workvec = alloc.polarization_time.template to_vec<float>();
-		std::println("workspace: {}", workvec);
-		std::println("nt: {}, nx: {}, nfreq: {}, ngridc: {}", alloc.grid.n_time, alloc.grid.n_space_x, alloc.grid.n_freq, alloc.grid.n_grid_complex);
+
 
 		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
     		    .rawSum = alloc.sum.template as<T>(),
@@ -1114,7 +1112,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	}
 	//take final spectra and transfer the results to the CPU
 	device.wait();
-	copy_from_device_buffer<F>(allocation.field_freq, params.EkwOut, static_cast<size_t>(2*params.NgridC));
+
 	device.go();
 	device.wait();
 	allocation.d2z.backward(allocation.field_freq, allocation.field_time);
@@ -1126,7 +1124,12 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	// 		static_cast<F>(1.0 / d.s->Ngrid) });
 	device.go();
 	device.wait();
+
+	//auto workvec = allocation.field_freq.template to_vec<float>();
+	//std::println("workspace: {}", workvec);
+	std::println("nt: {}, nx: {}, nfreq: {}, ngridc: {}", allocation.grid.n_time, allocation.grid.n_space_x, allocation.grid.n_freq, allocation.grid.n_grid_complex);
 	copy_from_device_buffer<F>(allocation.field_time, params.ExtOut, 2*params.Ngrid);
+	copy_from_device_buffer<F>(allocation.field_freq, params.EkwOut, static_cast<size_t>(2*params.NgridC));
 	//allocation.field_time.copy_to_vec(std::span{params.ExtOut, static_cast<size_t>(2*params.Ngrid)});
 	// d.deviceMemcpy(
 	// 	(*sCPU).ExtOut,

@@ -128,15 +128,19 @@ struct VulkanFourier{
     uint64_t result_buffer_size;
     vpp::VulkanDevice& device;
     VkFence vk_fence;
+    VkFence vk_fence2;
     VkPhysicalDevice vk_physical_device;
     VkDevice vk_device;
     VkQueue vk_queue;
     VkCommandPool vk_command_pool;
     VkFFTConfiguration configuration;
-    VkFFTApplication app;
+    VkFFTApplication app_bwd;
+    VkFFTApplication app_fwd;
     ~VulkanFourier(){
-        deleteVkFFT(&app);
+        deleteVkFFT(&app_fwd);
+        deleteVkFFT(&app_bwd);
         device.context->device.destroyFence(vk_fence);
+        device.context->device.destroyFence(vk_fence2);
     }
     VulkanFourier(
         vpp::VulkanDevice& in_device,
@@ -151,12 +155,14 @@ struct VulkanFourier{
                : size_x*size_y*size_z*batch*2*sizeof(F)),
             device(in_device),
             vk_fence(static_cast<VkFence>(device.context->device.createFence({}))),
+            vk_fence2(static_cast<VkFence>(device.context->device.createFence({}))),
             vk_physical_device(static_cast<VkPhysicalDevice>(device.context->physical_device)),
             vk_device(static_cast<VkDevice>(device.context->device)),
             vk_queue(static_cast<VkQueue>(device.context->queue)),
             vk_command_pool(static_cast<VkCommandPool>(device.context->command_pool)),
             configuration({}),
-            app({}) {
+            app_fwd({}),
+            app_bwd({}) {
                 std::println("sizex {}, sizey {}, sizez {}", size_x, size_y, size_z);
                 uint64_t dim =  size_y > 1u ? (size_z > 1u ? 3u : 2u) : 1u;
                 configuration.physicalDevice = &vk_physical_device;
@@ -174,18 +180,24 @@ struct VulkanFourier{
                 configuration.outputBufferSize = &result_buffer_size;
                 configuration.performR2C = 1;//kind == FourierKind::R2C ? 1 : 0;
                 configuration.doublePrecision = sizeof(F) == 8 ? 1 : 0;
-                //configuration.isInputFormatted=1;
+                configuration.isInputFormatted=0;
+
+                auto configuration2 = configuration;
                 configuration.isOutputFormatted=1;
-                VkFFTResult result = initializeVkFFT(&app, configuration);
+
+                configuration2.isInputFormatted=1;
+                configuration2.fence=&vk_fence2;
+                VkFFTResult result = initializeVkFFT(&app_bwd, configuration);
+                VkFFTResult result2 = initializeVkFFT(&app_fwd, configuration2);
                 if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
             }
     void forward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){
         VkFFTLaunchParams launch{};
-        launch.outputBuffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
+        //launch.outputBuffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
         launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
-        launch.buffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
+        launch.buffer = reinterpret_cast<VkBuffer*>(&(out.buffer));
         launch.commandBuffer = device.get_raw_active_command_buffer();
-        VkFFTResult result = VkFFTAppend(&app,-1,&launch);
+        VkFFTResult result = VkFFTAppend(&app_fwd,-1,&launch);
         if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
     }
     void backward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){
@@ -194,7 +206,8 @@ struct VulkanFourier{
         //launch.inputBuffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
         launch.buffer = reinterpret_cast<VkBuffer*>(&(in.buffer));
         launch.commandBuffer = device.get_raw_active_command_buffer();
-        VkFFTResult result = VkFFTAppend(&app,1,&launch);
+        VkFFTResult result = VkFFTAppend(&app_bwd,1,&launch);
         if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
+
     }
 };
