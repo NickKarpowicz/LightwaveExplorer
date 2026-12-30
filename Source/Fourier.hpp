@@ -124,8 +124,8 @@ struct CpuFourier{
 
 template <std::floating_point F>
 struct VulkanFourier{
-    uint64_t buffer_size;
-    uint64_t result_buffer_size;
+    uint64_t time_buffer_size;
+    uint64_t freq_buffer_size;
     vpp::VulkanDevice& device;
     VkFence vk_fence;
     VkFence vk_fence2;
@@ -133,7 +133,8 @@ struct VulkanFourier{
     VkDevice vk_device;
     VkQueue vk_queue;
     VkCommandPool vk_command_pool;
-    VkFFTConfiguration configuration;
+    VkFFTConfiguration configuration_fwd;
+    VkFFTConfiguration configuration_bwd;
     VkFFTApplication app_bwd;
     VkFFTApplication app_fwd;
     ~VulkanFourier(){
@@ -149,8 +150,8 @@ struct VulkanFourier{
         size_t size_z = 1,
         size_t batch = 1,
         FourierKind kind = FourierKind::C2C) :
-            buffer_size(size_x*size_y*size_z*batch*(kind==FourierKind::R2C ? 1u : 2u)*sizeof(F)),
-            result_buffer_size(kind==FourierKind::R2C ?
+            time_buffer_size(size_x*size_y*size_z*batch*(kind==FourierKind::R2C ? 1u : 2u)*sizeof(F)),
+            freq_buffer_size(kind==FourierKind::R2C ?
                (size_x/2u + 1u)*size_y*size_z*batch*2*sizeof(F)
                : size_x*size_y*size_z*batch*2*sizeof(F)),
             device(in_device),
@@ -160,35 +161,37 @@ struct VulkanFourier{
             vk_device(static_cast<VkDevice>(device.context->device)),
             vk_queue(static_cast<VkQueue>(device.context->queue)),
             vk_command_pool(static_cast<VkCommandPool>(device.context->command_pool)),
-            configuration({}),
+            configuration_fwd({}),
             app_fwd({}),
             app_bwd({}) {
                 std::println("sizex {}, sizey {}, sizez {}", size_x, size_y, size_z);
                 uint64_t dim =  size_y > 1u ? (size_z > 1u ? 3u : 2u) : 1u;
-                configuration.physicalDevice = &vk_physical_device;
-                configuration.device = &vk_device;
-                configuration.queue = &vk_queue;
-                configuration.commandPool = &vk_command_pool;
-                configuration.fence = &vk_fence;
-                configuration.FFTdim = dim;
-                configuration.size[0] = size_x;
-                configuration.size[1] = dim > 1 ? size_y : 0;
-                configuration.size[2] = dim > 2 ? size_z : 0;
-                configuration.numberBatches = batch;
-                configuration.bufferSize = &buffer_size;
-                configuration.inputBufferSize = &result_buffer_size;
-                configuration.outputBufferSize = &result_buffer_size;
-                configuration.performR2C = 1;//kind == FourierKind::R2C ? 1 : 0;
-                configuration.doublePrecision = sizeof(F) == 8 ? 1 : 0;
-                configuration.isInputFormatted=0;
+                configuration_fwd.physicalDevice = &vk_physical_device;
+                configuration_fwd.device = &vk_device;
+                configuration_fwd.queue = &vk_queue;
+                configuration_fwd.commandPool = &vk_command_pool;
+                configuration_fwd.fence = &vk_fence;
+                configuration_fwd.FFTdim = dim;
+                configuration_fwd.size[0] = size_x;
+                configuration_fwd.size[1] = dim > 1 ? size_y : 0;
+                configuration_fwd.size[2] = dim > 2 ? size_z : 0;
+                configuration_fwd.numberBatches = batch;
+                configuration_fwd.bufferSize = &time_buffer_size;
 
-                auto configuration2 = configuration;
-                configuration.isOutputFormatted=1;
 
-                configuration2.isInputFormatted=1;
-                configuration2.fence=&vk_fence2;
-                VkFFTResult result = initializeVkFFT(&app_bwd, configuration);
-                VkFFTResult result2 = initializeVkFFT(&app_fwd, configuration2);
+                configuration_fwd.performR2C = 1;//kind == FourierKind::R2C ? 1 : 0;
+                configuration_fwd.doublePrecision = sizeof(F) == 8 ? 1 : 0;
+                configuration_fwd.isInputFormatted=0;
+
+                configuration_bwd = configuration_fwd;
+                configuration_bwd.isOutputFormatted=1;
+                configuration_bwd.outputBufferSize = &freq_buffer_size;
+                configuration_fwd.inputBufferSize = &freq_buffer_size;
+
+                configuration_fwd.isInputFormatted=1;
+                configuration_fwd.fence=&vk_fence2;
+                VkFFTResult result = initializeVkFFT(&app_bwd, configuration_bwd);
+                VkFFTResult result2 = initializeVkFFT(&app_fwd, configuration_fwd);
                 if(result!=VKFFT_SUCCESS) std::println("VkFFT Error: {}", static_cast<int64_t>(result));
             }
     void forward(vpp::VulkanBuffer& in, vpp::VulkanBuffer& out){

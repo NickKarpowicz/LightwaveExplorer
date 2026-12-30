@@ -915,8 +915,7 @@ static void add_pulse_to_field_arrays(
 		for(int i=0; i<params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients.size(); i++){
 		    material_grid.sellmeier_coefficients[i] = params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients[i];
 		}
-		device.go();
-		device.wait();
+
 		alloc.grid_device_b.copy_from_vec(std::span{&material_grid,1});
 		alloc.phase.zero();
 		alloc.sum.zero();
@@ -951,19 +950,7 @@ static void add_pulse_to_field_arrays(
 						.hasLoadedField = false
 						},alloc.grid.n_blocks/2);
 		}
-		device.go();
-		device.wait();
-
 		alloc.d2z_1d.backward(alloc.workspace, alloc.polarization_time);
-
-		// device.go();
-		// device.wait();
-		// std::vector<float> test = alloc.polarization_time.template to_vec<float>();
-		// std::println("Full field {}", test);
-		device.go();
-		device.wait();
-
-
 		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
     		    .rawSum = alloc.sum.template as<T>(),
     			.field = alloc.polarization_time.template as<T>(),
@@ -972,13 +959,7 @@ static void add_pulse_to_field_arrays(
     		},
     		alloc.grid.n_blocks*2);
 
-		device.go();
-		device.wait();
 		alloc.d2z.forward(alloc.field_time, alloc.field_freq);
-		device.go();
-		device.wait();
-		std::println("testvar {}", params.rStep);
-		std::println("sum: {}", alloc.sum.template to_vec<T>()[0]);
 }
 
 template <std::floating_point F>
@@ -1091,7 +1072,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 		//return solveFDTD(d, sCPU, 5, 0, 1e-6, 1e-6);
 	}
 	//prepare the propagation arrays
-	//prepare_grids(device, allocation);
+	prepare_grids(device, allocation);
 	prepare_fields(device, allocation, params);
 	//canary pointer was here - better way?
 
@@ -1120,16 +1101,12 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 		// );
 	}
 	//take final spectra and transfer the results to the CPU
-	device.wait();
-
-	device.go();
-	device.wait();
 	allocation.d2z.backward(allocation.field_freq, allocation.field_time);
 	device.template launch_kernel<minGridDimension>(
 	    MultiplyByConstantKernelD<F>{
     	    .A = allocation.field_time.template as<F>(),
     		.val = static_cast<F>(1.0/static_cast<double>(allocation.grid.n_grid_real))
-    	},allocation.grid.n_grid_real/minGridDimension);
+    	},2*allocation.grid.n_grid_real/minGridDimension);
 	// d.deviceLaunch(
 	// 	(int)(d.s->Ngrid / minGridDimension),
 	// 	2 * minGridDimension,
@@ -1151,7 +1128,6 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	// 	2 * (*sCPU).Ngrid * sizeof(double),
 	// 	CopyType::ToHost);
 	// getTotalSpectrum(d);
-	device.go();
-	device.wait();
+
 	return 0u;
 }

@@ -43,8 +43,8 @@ struct Allocation {
             * grid.has_plasma),
         workspace(device.create_buffer(
             expansion_factor * 4 * grid.n_grid_complex * sizeof(F))),
-        field_time(device.create_buffer(2 * grid.n_grid_real * sizeof(F))),
-        polarization_time(device.create_buffer(2 * grid.n_grid_real * sizeof(F))),
+        field_time(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
+        polarization_time(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
         field_freq(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
         field_freq_next(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
         propagation_const(device.create_buffer(4 * grid.n_grid_complex * sizeof(F))),
