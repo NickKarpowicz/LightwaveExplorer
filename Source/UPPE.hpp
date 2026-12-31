@@ -1157,6 +1157,346 @@ void get_total_spectrum(Device& device, SimulationParameterSet& params, Allocati
     	}
 }
 
+template <std::floating_point T>
+static void
+expandCylindricalBeamDevice(const GridDescription<T>* grid, const uint32_t i,
+                            T *expandedBeam, const uint32_t expanded_beam_offset, const T *sourceBeam) {
+  const uint32_t j = i / grid[0].n_time;     // spatial coordinate
+  const uint32_t k = i - j * grid[0].n_time; // temporal coordinate
+
+  // positions on the expanded grid corresponding the the current index
+  const uint32_t pos1 = 2 * (grid[0].n_space_x - j - 1) * grid[0].n_time + k;
+  const uint32_t pos2 = (2 * j + 1) * grid[0].n_time + k;
+  expandedBeam[pos1] = sourceBeam[i];
+  expandedBeam[pos2] = sourceBeam[i];
+  expandedBeam[pos1 + 2 * grid[0].n_grid_real] = sourceBeam[i+grid[0].n_grid_real];
+  expandedBeam[pos2 + 2 * grid[0].n_grid_real] = sourceBeam[i+grid[0].n_grid_real];
+}
+
+template <std::floating_point T>
+static T lagrangeInterpolation(T x, T *yData) {
+  T result = 0.0f;
+  for (int i = 0; i < 4; i++) {
+    T term = yData[i];
+    for (int j = 0; j < 4; j++) {
+      if (j != i)
+        term *= (x - (j - 1)) / (i - j);
+    }
+    result += term;
+  }
+  return result;
+}
+
+template <std::floating_point deviceFP>
+struct NonlinearPolarizationKernel {
+public:
+  const GridDescription<deviceFP>* grid;
+  const deviceFP* field_time;
+  deviceFP* polarization_time;
+  deviceFP* radial_laplacian;
+  void operator()(const uint32_t i) const {
+    const deviceFP Ex = field_time[i];
+    const deviceFP Ey = field_time[i + grid[0].n_grid_real];
+
+    if (grid[0].nonlinear_switches.hasChi2 || grid[0].nonlinear_switches.hasChi3) {
+
+      deviceFP P[3]= {0.0f,0.0f,0.0f};
+
+      // rotate field into crystal frame
+      const deviceFP E3[3] = {
+          grid[0].rotation_forward[0] * Ex + grid[0].rotation_forward[1] * Ey,
+          grid[0].rotation_forward[3] * Ex + grid[0].rotation_forward[4] * Ey,
+          grid[0].rotation_forward[6] * Ex + grid[0].rotation_forward[7] * Ey};
+
+      // second order nonlinearity, element-by-element in the reduced tensor
+      // note that for historical reasons, chi2 is column-order and chi3 is
+      // row-order...
+      if (grid[0].nonlinear_switches.hasChi2) {
+        for (auto a = 0; a < 3; ++a) {
+          P[a] += grid[0].chi2_tensor[0 + a] * E3[0] * E3[0];
+          P[a] += grid[0].chi2_tensor[3 + a] * E3[1] * E3[1];
+          P[a] += grid[0].chi2_tensor[6 + a] * E3[2] * E3[2];
+          P[a] += grid[0].chi2_tensor[9 + a] * E3[1] * E3[2];
+          P[a] += grid[0].chi2_tensor[12 + a] * E3[0] * E3[2];
+          P[a] += grid[0].chi2_tensor[15 + a] * E3[0] * E3[1];
+        }
+      }
+
+      // resolve the full chi3 matrix when grid[0].nonlinearSwitches[1]==1
+      if (grid[0].nonlinear_switches.hasChi3 &&
+          !(grid[0].nonlinear_switches.assumeCentrosymmetric)) {
+        // loop over tensor element X_abcd
+        // i hope the compiler unrolls this, but no way am I writing that out by
+        // hand
+        for (auto a = 0; a < 3; ++a) {
+          for (auto b = 0; b < 3; ++b) {
+            for (auto c = 0; c < 3; ++c) {
+              for (auto d = 0; d < 3; ++d) {
+                P[d] += grid[0].chi3_tensor[a + 3 * b + 9 * c + 27 * d] * E3[a] *
+                        E3[b] * E3[c];
+              }
+            }
+          }
+        }
+      }
+
+      polarization_time[i] = grid[0].rotation_backward[0] * P[0] +
+                                      grid[0].rotation_backward[1] * P[1] +
+                                      grid[0].rotation_backward[2] * P[2];
+      polarization_time[i + grid[0].n_grid_real] = grid[0].rotation_backward[3] * P[0] +
+                                      grid[0].rotation_backward[4] * P[1] +
+                                      grid[0].rotation_backward[5] * P[2];
+
+      // using only one value of chi3, under assumption of centrosymmetry when
+      // nonlinearSwitches[1]==2
+      if (grid[0].nonlinear_switches.assumeCentrosymmetric) {
+        const deviceFP Esquared = grid[0].chi3_tensor[0] * (Ex * Ex + Ey * Ey);
+        polarization_time[i] += Ex * Esquared;
+        polarization_time[i + grid[0].n_grid_real] += Ey * Esquared;
+      }
+    } else {
+      const deviceFP Esquared = grid[0].chi3_tensor[0] * (Ex * Ex + Ey * Ey);
+      polarization_time[i] = Ex * Esquared;
+      polarization_time[i + grid[0].n_grid_real] = Ey * Esquared;
+    }
+    if (grid[0].is_cylindric)
+      expandCylindricalBeamDevice(
+          grid, i, radial_laplacian, grid[0].n_grid_real * 4 * grid[0].has_plasma,
+          polarization_time);
+  }
+};
+template struct NonlinearPolarizationKernel<float>;
+template struct NonlinearPolarizationKernel<double>;
+
+
+template<std::floating_point deviceFP>
+struct rkKernel0 {
+  const GridDescription<deviceFP>* grid;
+  std::complex<deviceFP>* k1;
+  std::complex<deviceFP>* polarization_factor;
+  std::complex<deviceFP>* propagation_factor;
+  std::complex<deviceFP>* workspace;
+  std::complex<deviceFP>* field_freq;
+  std::complex<deviceFP>* field_freq_next;
+  deviceFP* field_factor;
+  void operator()(uint32_t i) const {
+    const uint32_t freqIndex =
+        1u + i % (grid[0].n_freq - 1u); // frequency coordinate
+    uint32_t gridIndex = freqIndex + (i / (grid[0].n_freq - 1)) * (grid[0].n_freq);
+    k1[gridIndex] +=
+        polarization_factor[gridIndex] * workspace[gridIndex];
+    field_freq_next[gridIndex] =
+        propagation_factor[gridIndex] *
+        propagation_factor[gridIndex] *
+        (sixth<deviceFP>() * k1[gridIndex] +
+         field_freq[gridIndex]);
+    const deviceFP ff = (gridIndex > grid[0].n_grid_complex)
+                            ? field_factor[freqIndex+grid[0].n_freq]
+                            : field_factor[freqIndex];
+    workspace[gridIndex] =
+        ff * propagation_factor[gridIndex] *
+        (field_freq[gridIndex] + static_cast<deviceFP>(0.5f) * k1[gridIndex]);
+    k1[gridIndex] = {};
+    if (freqIndex == 1)
+      workspace[gridIndex - 1] = {};
+  }
+};
+template struct rkKernel0<float>;
+template struct rkKernel0<double>;
+template <std::floating_point deviceFP, vpp::Device Device>
+static int runRK4Step(
+		Device& device,
+		SimulationParameterSet& params,
+		Allocation<deviceFP, vpp::VulkanBuffer>& allocation,
+		const uint8_t stepNumber){
+
+
+		// Beam with symmetry around z axis:
+		// Nonlinear polarization and plasma use expanded grid
+		// Radial laplacian uses standard grid
+		// two possible FFT shapes (radial Laplacian always performed)
+		if(allocation.grid.is_cylindric){
+// 			//ifft to time domain
+// 			allocation.d2z.backward(allocation.workspace, allocation.field_time);
+//
+// 			//Nonlinear polarization and plasma current are fft-ed in a batch
+// 			//from separate (de-interlaced) time-domain grids.
+// 			//assumption: no plasma without other nonlinearities
+// 			if(allocation.grid.is_nonlinear){
+// 			    device.template launch_kernel<threadsPerBlock>(NonlinearPolarizationKernel<deviceFP>{
+// 							.grid=allocation.template as<GridDescription<deviceFP>>(),
+// 							.field_time=allocation.field_time.template as<deviceFP>(),
+// 							.polarization_time=allocation.polarization_time.template as<deviceFP>(),
+// 							.radial_laplacian=allocation.rad_laplacian.template as <deviceFP>()},
+// 							allocation.grid.n_blocks);
+//
+// 							//TODO: Plasma
+// 				if((*sH).hasPlasma){
+// 					d.deviceLaunch(
+// 						(*sH).Nblock,
+// 						(*sH).Nthread,
+// 						plasmaCurrentKernel_twoStage_A{ sD });
+//
+// 					//CUDA and other platforms perform very
+// 					//differently for different versions of this kernel, use optimum per platform
+// 					#ifdef __CUDACC__
+// 					d.deviceLaunch(
+// 						(unsigned int)(((*sH).Nspace2 * (*sH).Nspace) / minGridDimension),
+// 						2 * minGridDimension,
+// 						plasmaCurrentKernel_twoStage_B{ sD });
+// 					#else
+// 					d.deviceLaunch(
+// 						(unsigned int)(((*sH).Nspace2 * (*sH).Nspace) / minGridDimension),
+// 						minGridDimension,
+// 						plasmaCurrentKernel_twoStage_B_simultaneous{ sD });
+// 					#endif
+//
+// 					d.deviceLaunch(
+// 						(*sH).Nblock,
+// 						(*sH).Nthread,
+// 						expandCylindricalBeam{ sD });
+// 					d.fft((*sH).gridRadialLaplacian1, (*sH).workspace1, DeviceFFT::D2Z_Polarization);
+// 					d.deviceLaunch(
+// 						(*sH).Nblock / 2,
+// 						(*sH).Nthread,
+// 						updateKwithPlasmaKernelCylindric{ sD });
+// 				}
+//				else{
+					// d.fft((*sH).gridRadialLaplacian1, (*sH).workspace1, DeviceFFT::D2Z_Polarization);
+					// d.deviceLaunch(
+					// 	(*sH).Nblock / 2,
+					// 	(*sH).Nthread,
+					// 	updateKwithPolarizationKernelCylindric{ sD });
+//				}
+// 			}
+// 			d.deviceLaunch(
+// 				(*sH).Nblock,
+// 				(*sH).Nthread,
+// 				radialLaplacianKernel{ sD });
+// 			d.fft((*sH).gridRadialLaplacian1, (*sH).workspace1, DeviceFFT::D2Z);
+//
+// 			switch (stepNumber) {
+// 			case 0:
+// 				d.deviceLaunch(
+// 					(*sH).Nblock,
+// 					(*sH).Nthread,
+// 					rkKernel0Cylindric{ sD });
+// 				break;
+// 			case 1:
+// 				d.deviceLaunch(
+// 					(*sH).Nblock,
+// 					(*sH).Nthread,
+// 					rkKernel1Cylindric{ sD });
+// 				break;
+// 			case 2:
+// 				d.deviceLaunch(
+// 					(*sH).Nblock,
+// 					(*sH).Nthread,
+// 					rkKernel2Cylindric{ sD });
+// 				break;
+// 			case 3:
+// 				d.deviceLaunch(
+// 					(*sH).Nblock,
+// 					(*sH).Nthread,
+// 					rkKernel3Cylindric{ sD });
+// 				break;
+// 			}
+// 			return 0;
+		}
+		// 2D and 3D cartesian
+		// Only one type of FFT
+		// currently nonlinear polarization and plasma ffts are not batched, could give
+		// minor speed boost by combining them, but requires additional memory, so
+		// nonlinear polarization and plasma are fft-ed separately to accommodate larger
+		// systems.
+		else if (allocation.grid.is_nonlinear) {
+			//perform inverse FFT to get time-space electric field
+			if(allocation.grid.crystal_axes==2){
+				//undo delta rotation if biaxial
+				// d.deviceLaunch(
+				// 	(*sH).Nblock / 2,
+				// 	(*sH).Nthread,
+				// // 	biaxialRotationKernel {sD,(*sH).workspace1,false}
+				// );
+			}
+			allocation.d2z.backward(allocation.workspace, allocation.field_time);
+			//Plasma/multiphoton absorption
+			if (allocation.grid.has_plasma) {
+				// d.deviceLaunch(
+				// 	(*sH).Nblock,
+				// 	(*sH).Nthread,
+				// 	plasmaCurrentKernel_twoStage_A{ sD });
+				// d.deviceLaunch(
+				// 	(unsigned int)(((*sH).Nspace2 * (*sH).Nspace) / minGridDimension),
+				// 	minGridDimension,
+				// 	plasmaCurrentKernel_twoStage_B_simultaneous{ sD });
+				// d.fft((*sH).gridPolarizationTime1, (*sH).workspace1, DeviceFFT::D2Z);
+				// d.deviceLaunch(
+				// 	(*sH).Nblock / 2,
+				// 	(*sH).Nthread,
+				// 	updateKwithPlasmaKernel{ sD });
+			}
+			//Nonlinear polarization
+			device.template launch_kernel<threadsPerBlock>(NonlinearPolarizationKernel<deviceFP>{
+        			.grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
+        			.field_time=allocation.field_time.template as<deviceFP>(),
+        			.polarization_time=allocation.polarization_time.template as<deviceFP>(),
+        			.radial_laplacian=allocation.rad_laplacian.template as <deviceFP>()},
+    			allocation.grid.n_blocks);
+
+			allocation.d2z.forward(allocation.polarization_time, allocation.workspace);
+
+			//rotate nonlinear polarization into the delta frame if biaxial
+			// if((*sH).axesNumber==2){
+			// 	d.deviceLaunch(
+			// 		(*sH).Nblock / 2,
+			// 		(*sH).Nthread,
+			// 		biaxialRotationKernel {sD,(*sH).workspace1,true}
+			// 	);
+			// }
+		}
+
+		//advance an RK4 step
+		switch (stepNumber) {
+		case 0:
+		    device.template launch_kernel<minGridDimension>(rkKernel0<deviceFP>{
+				.grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
+				.k1=allocation.k.template as<std::complex<deviceFP>>(),
+				.polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
+				.propagation_factor=allocation.propagation_const.template as<std::complex<deviceFP>>(),
+				.workspace=allocation.workspace. template as<std::complex<deviceFP>>(),
+				.field_freq=allocation.field_freq. template as<std::complex<deviceFP>>(),
+                .field_freq_next=allocation.field_freq_next.template as<std::complex<deviceFP>>(),
+                .field_factor=allocation.field_factor.template as<deviceFP>()},
+			allocation.grid.n_blocks);
+
+			// d.deviceLaunch(
+			// 	(*sH).Nblock,
+			// 	(*sH).Nthread,
+			// 	rkKernel0{ sD });
+			break;
+		case 1:
+			// d.deviceLaunch(
+			// 	(*sH).Nblock,
+			// 	(*sH).Nthread,
+			// 	rkKernel1{ sD });
+			break;
+		case 2:
+			// d.deviceLaunch(
+			// 	(*sH).Nblock,
+			// 	(*sH).Nthread,
+			// 	rkKernel2{ sD });
+			break;
+		case 3:
+			// d.deviceLaunch(
+			// 	(*sH).Nblock,
+			// 	(*sH).Nthread,
+			// 	rkKernel3{ sD });
+			break;
+		}
+		return 0;
+	}
+
 template <std::floating_point F, vpp::Device Device>
 uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
     if (params.isFDTD) {
@@ -1173,10 +1513,10 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	for (int64_t i = 0; i < allocation.grid.n_steps; ++i) {
 
 		//RK4
-		//runRK4Step(d, 0);
-		//runRK4Step(d, 1);
-		//runRK4Step(d, 2);
-		//runRK4Step(d, 3);
+		runRK4Step(device, params, allocation, 0);
+		runRK4Step(device, params, allocation, 1);
+		runRK4Step(device, params, allocation, 2);
+		runRK4Step(device, params, allocation, 3);
 
 		//periodically check if the simulation diverged or was cancelled
 		if (params.cancellationCalled) break;
