@@ -898,7 +898,20 @@ struct AddBeamNormalizedKernel {
 template struct AddBeamNormalizedKernel<float>;
 template struct AddBeamNormalizedKernel<double>;
 
-
+template <std::floating_point deviceFP>
+class MultiplicationKernelFloatByComplex {
+public:
+  const deviceFP *A;
+  const std::complex<deviceFP> *B;
+  std::complex<deviceFP> *C;
+  const uint32_t n_freq;
+  void operator()(const uint32_t i) const {
+    const int64_t h = i % n_freq; // temporal coordinate
+    C[i] = A[h] * B[i];
+  }
+};
+template struct MultiplicationKernelFloatByComplex<float>;
+template struct MultiplicationKernelFloatByComplex<double>;
 
 template<std::floating_point T>
 static void add_pulse_to_field_arrays(
@@ -1041,17 +1054,12 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 		//Copy the field into the temporary array
 		allocation.field_freq_next.copy(allocation.field_freq);
 
-
 		//set the propagation grids how they should be at the beginning of the next step
-		// d.deviceLaunch(
-		// 	(unsigned int)((*sc).NgridC / minGridDimension),
-		// 	2 * minGridDimension,
-		// 	multiplicationKernelCompactDoubleVector{
-		// 		(*sc).fieldFactor1,
-		// 		(*sc).gridEFrequency1Next1,
-		// 		(*sc).workspace1,
-		// 		scDevice });
-
+		device.template launch_kernel<2*minGridDimension>(MultiplicationKernelFloatByComplex{
+		    .A = allocation.field_factor.template as<F>(),
+			.B = allocation.field_freq_next.template as<std::complex<F>>(),
+			.C = allocation.workspace.template as<std::complex<F>>()
+		}, allocation.grid.n_grid_complex/minGridDimension);
 		return;
 }
 
