@@ -1059,10 +1059,95 @@ template <std::floating_point deviceFP>
 struct MultiplyByConstantKernelD {
   deviceFP *A;
   const deviceFP val;
-  void operator()(const int64_t i) const { A[i] *= val; }
+  void operator()(const int32_t i) const { A[i] *= val; }
 };
 template struct MultiplyByConstantKernelD<float>;
 template struct MultiplyByConstantKernelD<double>;
+
+template <std::floating_point deviceFP>
+struct TotalSpectrumKernel{
+    std::complex<deviceFP>* workspace;
+    deviceFP* polarization_time;
+    GridDescription<deviceFP>* grid;
+    void operator()(const uint32_t i) const {
+        deviceFP beamCenter1 = 0.0f;
+        deviceFP beamCenter2 = 0.0f;
+        deviceFP beamTotal1 = 0.0f;
+        deviceFP beamTotal2 = 0.0f;
+
+        // find beam centers
+        if (grid[0].is_cylindric) {
+          beamCenter1 = (grid[0].n_space_x / 2.0f * grid[0].dx) + 0.25f * grid[0].dx;
+          beamCenter2 = beamCenter1;
+        } else {
+          for (uint32_t j=0u; j < grid[0].n_space_x; ++j) {
+            deviceFP x = grid[0].dx * j;
+            deviceFP a = modulus_squared(workspace[i + j * grid[0].n_freq]);
+            beamTotal1 += a;
+            beamCenter1 += x * a;
+            a = modulus_squared(workspace[i + j * grid[0].n_freq + grid[0].n_grid_complex]);
+            beamTotal2 += a;
+            beamCenter2 += x * a;
+          }
+          if (beamTotal1 > 0.0f) {
+            beamCenter1 /= beamTotal1;
+          }
+          if (beamTotal2 > 0.0f) {
+            beamCenter2 /= beamTotal2;
+          }
+        }
+
+        // Integrate total beam power, assuming radially-symmetric beam around
+        // the center
+        beamTotal1 = 0.0f;
+        beamTotal2 = 0.0f;
+        for (uint32_t j = 0u; j < grid[0].n_space_x; ++j) {
+          deviceFP x = grid[0].dx * j;
+          beamTotal1 += std::abs(x - beamCenter1) *
+                        modulus_squared(workspace[i + j * grid[0].n_freq]);
+          beamTotal2 += std::abs(x - beamCenter2) *
+                        modulus_squared(workspace[grid[0].n_grid_complex + i + j * grid[0].n_freq]);
+        }
+
+        // put the values into the output spectrum
+        polarization_time[i] = beamTotal1;
+        polarization_time[i + grid[0].n_freq] = beamTotal2;
+        polarization_time[i + 2 * grid[0].n_freq] = beamTotal1 + beamTotal2;
+    }
+};
+template struct TotalSpectrumKernel<float>;
+template struct TotalSpectrumKernel<double>;
+template <std::floating_point F, vpp::Device Device>
+void get_total_spectrum(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
+    allocation.workspace.zero();
+    allocation.d2z_1d.forward(allocation.field_time, allocation.workspace);
+    if(params.is3D){
+        // TODO: 3D spectrum
+    }
+    else{
+        device.template launch_kernel<1>(TotalSpectrumKernel{
+            .workspace=allocation.workspace.template as<std::complex<F>>(),
+            .polarization_time=allocation.polarization_time.template as<F>(),
+            .grid = allocation.grid_device.template as<GridDescription<F>>()
+        },allocation.grid.n_freq);
+    }
+    device.go();
+    device.wait();
+    copy_from_device_buffer<F>(allocation.polarization_time, params.totalSpectrum, 3u*allocation.grid.n_freq);
+    if (params.runType != RunTypes::counter) {
+    		double volumeElement = constProd(lightC<double>(), 2 * eps0<double>())
+    				* params.rStep * params.tStep * params.tStep;
+    		if(params.is3D){
+    			volumeElement *= params.rStep;
+    		}
+    		else{
+    			volumeElement *= vPi<double>();
+    		}
+    		for (int64_t i = 0; i < 3 * params.Nfreq; i++) {
+    			params.totalSpectrum[i] *= volumeElement;
+    		}
+    	}
+}
 
 template <std::floating_point F, vpp::Device Device>
 uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F, vpp::VulkanBuffer>& allocation){
@@ -1106,12 +1191,6 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
     	    .A = allocation.field_time.template as<F>(),
     		.val = static_cast<F>(1.0/static_cast<double>(allocation.grid.n_grid_real))
     	},2*allocation.grid.n_grid_real/minGridDimension);
-	// d.deviceLaunch(
-	// 	(int)(d.s->Ngrid / minGridDimension),
-	// 	2 * minGridDimension,
-	// 	multiplyByConstantKernelD{
-	// 		d.s->gridETime1,
-	// 		static_cast<F>(1.0 / d.s->Ngrid) });
 	device.go();
 	device.wait();
 
@@ -1120,13 +1199,7 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	std::println("nt: {}, nx: {}, nfreq: {}, ngridc: {}", allocation.grid.n_time, allocation.grid.n_space_x, allocation.grid.n_freq, allocation.grid.n_grid_complex);
 	copy_from_device_buffer<F>(allocation.field_time, params.ExtOut, 2*params.Ngrid);
 	copy_from_device_buffer<F>(allocation.field_freq, params.EkwOut, static_cast<size_t>(2*params.NgridC));
-	//allocation.field_time.copy_to_vec(std::span{params.ExtOut, static_cast<size_t>(2*params.Ngrid)});
-	// d.deviceMemcpy(
-	// 	(*sCPU).ExtOut,
-	// 	d.s->gridETime1,
-	// 	2 * (*sCPU).Ngrid * sizeof(double),
-	// 	CopyType::ToHost);
-	// getTotalSpectrum(d);
+	get_total_spectrum(device, params, allocation);
 
 	return 0u;
 }
