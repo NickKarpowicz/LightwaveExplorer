@@ -99,7 +99,7 @@ hostOrDevice static constexpr T third() {
 }
 template <typename T>
 hostOrDevice static consteval T kLorentzian() {
-    return (T)3182.607353999257;
+    return static_cast<T>(3182.607353999257);
 }
 template <typename T>
 hostOrDevice static consteval T cZero() {

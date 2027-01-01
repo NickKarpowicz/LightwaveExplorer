@@ -1,6 +1,7 @@
 #pragma once
 #include "Allocation.hpp"
 #include "Fourier.hpp"
+#include "LightwaveExplorerHelpers.h"
 #include "LightwaveExplorerInterfaceClasses.hpp"
 #include "LightwaveExplorerUtilities.h"
 #include "vpp/vpp.hpp"
@@ -610,11 +611,11 @@ struct PrepareCartesianGrids {
       propagation_const[i + grid[0].n_grid_complex] =
           fourier_propagator(ko, dk, F{}, k0.real(), 0.5f * grid[0].dz);
       polarization_const[i] =
-          std::pow(chi_linear[k] + 1.0f, (F)0.25f) * chi11 *
+          std::pow(chi_linear[k] + static_cast<F>(1.0f), (F)0.25f) * chi11 *
           (twoPi<F>() * twoPi<F>() * f * f) /
           ((2.0f * lightC<F>() * lightC<F>() * kz1)) * grid[0].dz;
       polarization_const[i + grid[0].n_grid_complex] =
-          std::pow(chi_linear[k + grid[0].n_grid_complex] + 1.0f, F(0.25f)) * chi12 *
+          std::pow(chi_linear[k + grid[0].n_grid_complex] + static_cast<F>(1.0f), F(0.25f)) * chi12 *
           (twoPi<F>() * twoPi<F>() * f * f) /
           ((2.0f * lightC<F>() * lightC<F>() * kz2)) * grid[0].dz;
     } else {
@@ -636,9 +637,125 @@ struct PrepareCartesianGrids {
   }
 };
 template struct PrepareCartesianGrids<float>;
+template struct PrepareCartesianGrids<double>;
+
+template <std::floating_point deviceFP>
+struct GetChiLinearKernel {
+  GridDescription<deviceFP>* grid;
+  std::complex<deviceFP>* chiLinear;
+  deviceFP* inverseChiLinear;
+  deviceFP* fieldFactor;
+  void operator()(const uint32_t i) const {
+    // frequency being resolved by current thread
+    const deviceFP f = static_cast<deviceFP>(i) * grid[0].frequency_step;
+    std::complex<deviceFP> ne, no;
+    if (i < grid[0].n_time / 2) {
+      sellmeierDevice(ne, no, grid[0], f, grid[0].crystal_theta,
+                      grid[0].crystal_phi, grid[0].crystal_axes, grid[0].sellmeier_type,
+                      false); // note: false to applySqrt, so it returns n^2
+
+      chiLinear[i] = ne - static_cast<deviceFP>(1.0f);
+      chiLinear[i+grid[0].n_freq] = no - static_cast<deviceFP>(1.0f);
+      if (i > 0 && i < (grid[0].n_freq - 1) && chiLinear[i].real() != 0.0f &&
+          chiLinear[i+grid[0].n_freq].real() != 0.0f) {
+        inverseChiLinear[i] = 1.0f / chiLinear[i].real();
+        inverseChiLinear[i+grid[0].n_freq] = 1.0f / chiLinear[i+grid[0].n_freq].real();
+      } else {
+        inverseChiLinear[i] = {};
+        inverseChiLinear[i+grid[0].n_freq] = {};
+      }
+
+      fieldFactor[i] =
+          std::pow(chiLinear[i].real() + 1.0f, -0.25f);
+      // account for the effective field strength in the medium (1/n)
+      fieldFactor[i+grid[0].n_freq] =
+          std::pow(chiLinear[i+grid[0].n_freq].real() + 1.0f, -0.25f);
+      if (grid[0].uses_millers_rule) {
+        fieldFactor[i] *= chiLinear[i].real();
+        fieldFactor[i+grid[0].n_freq] *= chiLinear[i+grid[0].n_freq].real();
+      }
+      fieldFactor[i] *= grid[0].fft_normalization;
+      fieldFactor[i+grid[0].n_freq] *= grid[0].fft_normalization;
+      if (complex_isnan(ne) || complex_isnan(no) ||
+          complex_isnan(chiLinear[i]) ||
+          complex_isnan(chiLinear[i+grid[0].n_freq]) || std::isnan(fieldFactor[i]) ||
+          std::isnan(fieldFactor[i+grid[0].n_freq]) || std::isnan(inverseChiLinear[i]) ||
+          std::isnan(inverseChiLinear[i+grid[0].n_freq]) || ne.real() < 0.9f ||
+          no.real() < 0.9f || ne.imag() > 0.0f || no.imag() > 0.0f) {
+        ne = std::complex<deviceFP>(1.0f,0);
+        no = ne;
+        fieldFactor[i] = {};
+        fieldFactor[i+grid[0].n_freq] = {};
+        inverseChiLinear[i] = {};
+        inverseChiLinear[i+grid[0].n_freq] = {};
+        chiLinear[i] = {};
+        chiLinear[i+grid[0].n_freq] = {};
+      }
+    }
+
+    if (i == 81) {
+      std::complex<deviceFP> n0;
+      sellmeierDevice(n0, no, grid[0],
+                      std::abs(grid[0].frequency_center), grid[0].crystal_theta,
+                      grid[0].crystal_phi, grid[0].crystal_axes, grid[0].sellmeier_type);
+      grid[0].n0 = no;
+      chiLinear[grid[0].n_time / 2] = std::complex<deviceFP>(1.0f,0.0f);
+      chiLinear[grid[0].n_time / 2+grid[0].n_freq] = std::complex<deviceFP>(1.0f,0.0f);
+      fieldFactor[grid[0].n_time / 2] = {};
+      fieldFactor[grid[0].n_time / 2+grid[0].n_freq] = {};
+      inverseChiLinear[grid[0].n_time / 2] =
+          1.0f / chiLinear[grid[0].n_time / 2].real();
+      inverseChiLinear[grid[0].n_time / 2+grid[0].n_freq] =
+          1.0f / chiLinear[grid[0].n_time / 2+grid[0].n_freq].real();
+    }
+
+    // apply Miller's rule to nonlinear coefficients
+    if (!grid[0].uses_millers_rule || i > 80) {
+      return;
+    }
+    deviceFP chi11[7];
+
+    for (int im = (i > 17) * 3; im < 7; ++im) {
+      if (grid[0].reference_frequencies[im] == 0.0f) {
+        chi11[im] = 100000.0f;
+      } else {
+        sellmeierDevice(ne, no, grid[0],
+                        grid[0].reference_frequencies[im], grid[0].crystal_theta,
+                        grid[0].crystal_phi, grid[0].crystal_axes, grid[0].sellmeier_type,
+                        false); // note: false to applySqrt, so it returns n^2
+        chi11[im] = no.real() - 1.0f;
+      }
+    }
+
+    // normalize chi2 tensor values
+    if (i < 18) {
+      grid[0].chi2_tensor[i] /= chi11[0] * chi11[1] * chi11[2];
+      if (std::isnan(grid[0].chi2_tensor[i]))
+        grid[0].chi2_tensor[i] = {};
+    }
+
+    // normalize chi3 tensor values
+    grid[0].chi3_tensor[i] /= chi11[3] * chi11[4] * chi11[5] * chi11[6];
+    if (std::isnan(grid[0].chi3_tensor[i]))
+      grid[0].chi3_tensor[i] = {};
+  }
+};
+template struct GetChiLinearKernel<float>;
+template struct GetChiLinearKernel<double>;
 
 template <std::floating_point F>
 void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& allocation){
+    // GridDescription<deviceFP>* grid;
+    // std::complex<deviceFP>* chiLinear;
+    // deviceFP* inverseChiLinear;
+    // deviceFP* fieldFactor;
+    // const deviceFP *sellmeierCoefficients;
+    device.launch_kernel<1>(GetChiLinearKernel<F>{
+        .grid = allocation.grid_device.template as<GridDescription<F>>(),
+        .chiLinear = allocation.chi_linear.template as<std::complex<F>>(),
+        .inverseChiLinear = allocation.chi_linear_inverse.template as<F>(),
+        .fieldFactor = allocation.field_factor.template as<F>()
+    },82);
     if(allocation.grid.is_3d){
 
     }
@@ -710,6 +827,8 @@ T modulus_squared(const std::complex<T>& x){
     return x.real()*x.real() + x.imag()*x.imag();
 }
 
+
+
 template<std::floating_point deviceFP>
 class BeamGenerationKernel2D {
 public:
@@ -747,16 +866,15 @@ public:
           0.5f * p[0].gdd * w * w + sixth<deviceFP>() * p[0].tod * w * w * w ));//+materialPhase[h]));
     specfac = std::exp(specfac + specphase);
 
-    //pulseSum[0].add(std::abs(specfac));
+    //if(i==0) pulseSum[0].add(grid[0].sellmeier_coefficients[0]);
     // if (hasLoadedField) {
     //   specfac = loadedField[h] * std::exp(specphase);
     // }
-    // std::complex<deviceFP> ne, no;
-    // sellmeierDevice(ne, no, grid[0], f, grid[0].crystal_theta,
-    //                 grid[0].crystal_phi, grid[0].crystal_axes, grid[0].sellmeier_type);
-    std::complex<deviceFP> ne(1.0, 0.0);
-    std::complex<deviceFP> no(1.0, 0.0);
+    std::complex<deviceFP> ne, no;
+    sellmeierDevice(ne, no, grid[0], f, grid[0].crystal_theta,
+                    grid[0].crystal_phi, grid[0].crystal_axes, grid[0].sellmeier_type);
 
+    // if(complex_isnan(no))pulseSum[0].add(no.real());
     if (complex_isnan(ne) || complex_isnan(no)) {
       field[idx] = std::complex<deviceFP>{};
       field[idx + grid[0].n_grid_complex] = std::complex<deviceFP>{};
@@ -782,8 +900,6 @@ public:
             angle_x += p[0].beam_spec.angle_x[mode_index][expansion_index] * f_series;
             f_series *= 1e-12f * f_delta;
         }
-
-        //if(i==0)pulseSum[0].add((deviceFP)grid[0].dx);
         const deviceFP zR = vPi<deviceFP>() * beamwaist * beamwaist *
                             no.real() * f / lightC<deviceFP>();
 
@@ -922,6 +1038,8 @@ static void add_pulse_to_field_arrays(
 		const bool use_loaded_field = false,
 		const std::complex<double>* loaded_field_in = nullptr) {
 		if(pulse.energy==0.0) return;
+		device.go();
+		device.wait();
 		Pulse<T> pulse_dev_type = pulse;
 		alloc.pulse_spec.copy_from_vec(std::span{&pulse_dev_type,1});
 		auto material_grid = alloc.grid;
@@ -929,21 +1047,23 @@ static void add_pulse_to_field_arrays(
 		    material_grid.sellmeier_coefficients[i] = params.crystalDatabase[pulse.phaseMaterial].sellmeierCoefficients[i];
 		}
 
-		alloc.grid_device_b.copy_from_vec(std::span{&material_grid,1});
+
 		alloc.phase.zero();
 		alloc.sum.zero();
 		alloc.workspace.zero();
 		alloc.polarization_time.zero();
-		device.launch_kernel<1>(MaterialPhaseKernel<T>{
-		    .df = alloc.grid.frequency_step,
-			.f0 = static_cast<T>(pulse.frequency),
-			.thickness = static_cast<T>(pulse.phaseMaterialThickness),
-			.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
-			.phase1 = alloc.phase.template as<T>(),
-			.material_grid = alloc.grid_device_b.template as<GridDescription<T>>(),
-			.grid = alloc.grid_device.template as<GridDescription<T>>(),
-		},
-		alloc.grid.n_freq);
+		device.go();
+		device.wait();
+		// device.launch_kernel<1>(MaterialPhaseKernel<T>{
+		//     .df = alloc.grid.frequency_step,
+		// 	.f0 = static_cast<T>(pulse.frequency),
+		// 	.thickness = static_cast<T>(pulse.phaseMaterialThickness),
+		// 	.sellmeierEquation = params.crystalDatabase[pulse.phaseMaterial].sellmeierType,
+		// 	.phase1 = alloc.phase.template as<T>(),
+		// 	.material_grid = alloc.grid_device_b.template as<GridDescription<T>>(),
+		// 	.grid = alloc.grid_device.template as<GridDescription<T>>(),
+		// },
+		// alloc.grid.n_freq);
 
 
 		//TODO: loaded field
@@ -961,6 +1081,14 @@ static void add_pulse_to_field_arrays(
 						.hasLoadedField = false
 						},alloc.grid.n_blocks/2);
 		}
+
+
+		device.go();
+		device.wait();
+		auto pulseres = alloc.sum.template to_vec<float>();
+		std::println("coeffs: {}", pulseres[0]);
+		alloc.grid_device_b.copy_from_vec(std::span{&material_grid,1});
+
 		alloc.d2z_1d.backward(alloc.workspace, alloc.polarization_time);
 		device.launch_kernel<64>(AddBeamNormalizedKernel<T>{
     		    .rawSum = alloc.sum.template as<T>(),
@@ -971,6 +1099,8 @@ static void add_pulse_to_field_arrays(
     		alloc.grid.n_blocks*2);
 
 		alloc.d2z.forward(alloc.field_time, alloc.field_freq);
+		device.go();
+		device.wait();
 }
 
 template <std::floating_point F>
@@ -1054,12 +1184,15 @@ static void prepare_fields(Device& device, Allocation<F, vpp::VulkanBuffer>& all
 		//Copy the field into the temporary array
 		allocation.field_freq_next.copy(allocation.field_freq);
 
+		device.go();
+		device.wait();
 		//set the propagation grids how they should be at the beginning of the next step
 		device.template launch_kernel<2*minGridDimension>(MultiplicationKernelFloatByComplex{
 		    .A = allocation.field_factor.template as<F>(),
 			.B = allocation.field_freq_next.template as<std::complex<F>>(),
 			.C = allocation.workspace.template as<std::complex<F>>()
 		}, allocation.grid.n_grid_complex/minGridDimension);
+		allocation.workspace.zero();
 		return;
 }
 
@@ -1303,6 +1436,105 @@ struct rkKernel0 {
 };
 template struct rkKernel0<float>;
 template struct rkKernel0<double>;
+
+template<std::floating_point deviceFP>
+struct rkKernel1 {
+  const GridDescription<deviceFP>* grid;
+  std::complex<deviceFP>* k1;
+  std::complex<deviceFP>* polarization_factor;
+  std::complex<deviceFP>* propagation_factor;
+  std::complex<deviceFP>* workspace;
+  std::complex<deviceFP>* field_freq;
+  std::complex<deviceFP>* field_freq_next;
+  deviceFP* field_factor;
+  void operator()(const uint32_t i) const {
+    const uint32_t freqIndex =
+        1u + i % (grid[0].n_freq - 1u); // frequency coordinate
+    uint32_t gridIndex = freqIndex + (i / (grid[0].n_freq - 1)) * (grid[0].n_freq);
+    k1[gridIndex] +=
+        polarization_factor[gridIndex] * workspace[gridIndex];
+    field_freq_next[gridIndex] +=
+        propagation_factor[gridIndex] *
+        (third<deviceFP>() * k1[gridIndex]);
+    const deviceFP ff = (gridIndex > grid[0].n_grid_complex)
+                            ? field_factor[freqIndex+grid[0].n_freq]
+                            : field_factor[freqIndex];
+    workspace[gridIndex] =
+        ff *
+        (propagation_factor[gridIndex] * field_freq[gridIndex] + static_cast<deviceFP>(0.5f)*k1[gridIndex]);
+    k1[gridIndex] = {};
+    if (freqIndex == 1)
+      workspace[gridIndex - 1] = {};
+  }
+};
+template struct rkKernel1<float>;
+template struct rkKernel1<double>;
+
+template<std::floating_point deviceFP>
+struct rkKernel2 {
+  const GridDescription<deviceFP>* grid;
+  std::complex<deviceFP>* k1;
+  std::complex<deviceFP>* polarization_factor;
+  std::complex<deviceFP>* propagation_factor;
+  std::complex<deviceFP>* workspace;
+  std::complex<deviceFP>* field_freq;
+  std::complex<deviceFP>* field_freq_next;
+  deviceFP* field_factor;
+  void operator()(uint32_t i) const {
+    const uint32_t freqIndex =
+        1u + i % (grid[0].n_freq - 1u); // frequency coordinate
+    uint32_t gridIndex = freqIndex + (i / (grid[0].n_freq - 1)) * (grid[0].n_freq);
+    k1[gridIndex] +=
+        polarization_factor[gridIndex] * workspace[gridIndex];
+    field_freq_next[gridIndex] +=
+        propagation_factor[gridIndex] *
+        (third<deviceFP>() * k1[gridIndex]);
+    const deviceFP ff = (gridIndex > grid[0].n_grid_complex)
+                            ? field_factor[freqIndex+grid[0].n_freq]
+                            : field_factor[freqIndex];
+    workspace[gridIndex] =
+        ff * (propagation_factor[gridIndex] *
+        (propagation_factor[gridIndex] * field_freq[gridIndex] + k1[gridIndex]));
+    k1[gridIndex] = {};
+    if (freqIndex == 1)
+      workspace[gridIndex - 1] = {};
+  }
+};
+template struct rkKernel2<float>;
+template struct rkKernel2<double>;
+
+template<std::floating_point deviceFP>
+struct rkKernel3 {
+  const GridDescription<deviceFP>* grid;
+  std::complex<deviceFP>* k1;
+  std::complex<deviceFP>* polarization_factor;
+  std::complex<deviceFP>* propagation_factor;
+  std::complex<deviceFP>* workspace;
+  std::complex<deviceFP>* field_freq;
+  std::complex<deviceFP>* field_freq_next;
+  deviceFP* field_factor;
+  void operator()(uint32_t i) const {
+    const uint32_t freqIndex =
+        1u + i % (grid[0].n_freq - 1u); // frequency coordinate
+    uint32_t gridIndex = freqIndex + (i / (grid[0].n_freq - 1)) * (grid[0].n_freq);
+    k1[gridIndex] +=
+        polarization_factor[gridIndex] * workspace[gridIndex];
+    field_freq[gridIndex] =
+        field_freq_next[gridIndex] +
+        sixth<deviceFP>() * k1[gridIndex];
+    const deviceFP ff = (gridIndex > grid[0].n_grid_complex)
+                            ? field_factor[freqIndex+grid[0].n_freq]
+                            : field_factor[freqIndex];
+    workspace[gridIndex] =
+        ff * field_freq[gridIndex];
+    k1[gridIndex] = {};
+    if (freqIndex == 1)
+      workspace[gridIndex - 1] = {};
+  }
+};
+template struct rkKernel3<float>;
+template struct rkKernel3<double>;
+
 template <std::floating_point deviceFP, vpp::Device Device>
 static int runRK4Step(
 		Device& device,
@@ -1446,6 +1678,8 @@ static int runRK4Step(
 
 			allocation.d2z.forward(allocation.polarization_time, allocation.workspace);
 
+			device.go();
+			device.wait();
 			//rotate nonlinear polarization into the delta frame if biaxial
 			// if((*sH).axesNumber==2){
 			// 	d.deviceLaunch(
@@ -1460,15 +1694,15 @@ static int runRK4Step(
 		switch (stepNumber) {
 		case 0:
 		    device.template launch_kernel<minGridDimension>(rkKernel0<deviceFP>{
-				.grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
-				.k1=allocation.k.template as<std::complex<deviceFP>>(),
-				.polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
-				.propagation_factor=allocation.propagation_const.template as<std::complex<deviceFP>>(),
-				.workspace=allocation.workspace. template as<std::complex<deviceFP>>(),
-				.field_freq=allocation.field_freq. template as<std::complex<deviceFP>>(),
-                .field_freq_next=allocation.field_freq_next.template as<std::complex<deviceFP>>(),
-                .field_factor=allocation.field_factor.template as<deviceFP>()},
-			allocation.grid.n_blocks);
+    				.grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
+    				.k1=allocation.k.template as<std::complex<deviceFP>>(),
+    				.polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
+    				.propagation_factor=allocation.propagation_const.template as<std::complex<deviceFP>>(),
+    				.workspace=allocation.workspace. template as<std::complex<deviceFP>>(),
+    				.field_freq=allocation.field_freq. template as<std::complex<deviceFP>>(),
+                    .field_freq_next=allocation.field_freq_next.template as<std::complex<deviceFP>>(),
+                    .field_factor=allocation.field_factor.template as<deviceFP>()},
+				allocation.grid.n_blocks);
 
 			// d.deviceLaunch(
 			// 	(*sH).Nblock,
@@ -1476,18 +1710,48 @@ static int runRK4Step(
 			// 	rkKernel0{ sD });
 			break;
 		case 1:
+            device.template launch_kernel<minGridDimension>(rkKernel1<deviceFP>{
+                    .grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
+                    .k1=allocation.k.template as<std::complex<deviceFP>>(),
+                    .polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
+                    .propagation_factor=allocation.propagation_const.template as<std::complex<deviceFP>>(),
+                    .workspace=allocation.workspace. template as<std::complex<deviceFP>>(),
+                    .field_freq=allocation.field_freq. template as<std::complex<deviceFP>>(),
+                    .field_freq_next=allocation.field_freq_next.template as<std::complex<deviceFP>>(),
+                    .field_factor=allocation.field_factor.template as<deviceFP>()},
+                allocation.grid.n_blocks);
 			// d.deviceLaunch(
 			// 	(*sH).Nblock,
 			// 	(*sH).Nthread,
 			// 	rkKernel1{ sD });
 			break;
 		case 2:
+            device.template launch_kernel<minGridDimension>(rkKernel2<deviceFP>{
+                    .grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
+                    .k1=allocation.k.template as<std::complex<deviceFP>>(),
+                    .polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
+                    .propagation_factor=allocation.propagation_const.template as<std::complex<deviceFP>>(),
+                    .workspace=allocation.workspace. template as<std::complex<deviceFP>>(),
+                    .field_freq=allocation.field_freq. template as<std::complex<deviceFP>>(),
+                    .field_freq_next=allocation.field_freq_next.template as<std::complex<deviceFP>>(),
+                    .field_factor=allocation.field_factor.template as<deviceFP>()},
+                allocation.grid.n_blocks);
 			// d.deviceLaunch(
 			// 	(*sH).Nblock,
 			// 	(*sH).Nthread,
 			// 	rkKernel2{ sD });
 			break;
 		case 3:
+            device.template launch_kernel<minGridDimension>(rkKernel3<deviceFP>{
+                    .grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
+                    .k1=allocation.k.template as<std::complex<deviceFP>>(),
+                    .polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
+                    .propagation_factor=allocation.propagation_const.template as<std::complex<deviceFP>>(),
+                    .workspace=allocation.workspace. template as<std::complex<deviceFP>>(),
+                    .field_freq=allocation.field_freq. template as<std::complex<deviceFP>>(),
+                    .field_freq_next=allocation.field_freq_next.template as<std::complex<deviceFP>>(),
+                    .field_factor=allocation.field_factor.template as<deviceFP>()},
+                allocation.grid.n_blocks);
 			// d.deviceLaunch(
 			// 	(*sH).Nblock,
 			// 	(*sH).Nthread,
@@ -1505,10 +1769,12 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 	//prepare the propagation arrays
 	prepare_grids(device, allocation);
 	device.go();
+	device.wait();
 	prepare_fields(device, allocation, params);
 	//canary pointer was here - better way?
 
 	device.go();
+	device.wait();
 	//Core propagation loop
 	for (int64_t i = 0; i < allocation.grid.n_steps; ++i) {
 
@@ -1522,7 +1788,10 @@ uint32_t solve_uppe(Device& device, SimulationParameterSet& params, Allocation<F
 		if (params.cancellationCalled) break;
 		//if (i % 10 == 0 && d.isTheCanaryPixelNaN(canaryPointer)) break;
 		if (!params.isInFittingMode) params.progressCounter->fetch_add(1u);
+		device.go();
+		device.wait();
 	}
+
 	if (params.isInFittingMode && !params.isInSequence) params.progressCounter->fetch_add(1u);
 
 	if(params.axesNumber==2){
