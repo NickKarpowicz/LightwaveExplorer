@@ -41,6 +41,7 @@ fourier_propagator(const std::complex<real_t> k, const real_t dk1, const real_t 
   if (kz.imag() > 0.0f)
     kz = std::complex<real_t>(kz.real(), -kz.imag());
   kz = std::complex<real_t>(d * kz.imag(), -d * kz.real());
+  //return std::complex<real_t>(1.0f, 0.0f);
   if (complex_isnan(kz))
     return std::complex<real_t>(0.0f,0.0f);
   return std::exp(kz);
@@ -553,14 +554,19 @@ struct PrepareCartesianGrids {
   std::complex<F>* propagation_const;
   std::complex<F>* polarization_const;
   std::complex<F>* chi_linear;
-  void operator()(const vpp::Index3D& index) const {
-    const uint32_t j = index.y;       // spatial coordinate
-    const uint32_t k = index.x+1; // temporal                          // coordinate
+  void operator()(const uint32_t local_index) const {
+    const uint32_t j = local_index/(grid[0].n_freq-1);       // spatial coordinate
+    const uint32_t k = 1 + local_index % (grid[0].n_freq - 1); // temporal                          // coordinate
     const uint32_t i = k + j * grid[0].n_freq;
 
     // frequency being resolved by current thread
     const F f = k * grid[0].frequency_step;
 
+    // propagation_const[i] = std::complex<F>(1.0f,0.0f);
+    // propagation_const[i + grid[0].n_grid_complex] = std::complex<F>(1.0f,0.0f);
+    // polarization_const[i] = std::complex<F>(1.0f,0.0f);
+    // polarization_const[i + grid[0].n_grid_complex] = std::complex<F>(1.0f,0.0f);
+    // return;
     // transverse wavevector being resolved
     const F dk =
         j * grid[0].dk_x -
@@ -568,21 +574,23 @@ struct PrepareCartesianGrids {
             (grid[0].dk_x * grid[0].n_space_x); // frequency grid in transverse direction
     std::complex<F> n_ext(1.0f, 0.0f);
     std::complex<F> n_ord(1.0f, 0.0f); //FIXME: actually calculate n
-    F d = find_crystal_index(grid[0], index.i(), n_ext, n_ord);
-
-    if (grid[0].crystal_axes == 2 && i < grid[0].n_grid_complex)
-      biaxial_delta[i] = d;
+//     F d = find_crystal_index(grid[0], local_index, n_ext, n_ord);
+//
+//     if (grid[0].crystal_axes == 2 && i < grid[0].n_grid_complex)
+//       biaxial_delta[i] = d;
+//     else biaxial_delta[i]={};
+    biaxial_delta[i] = {};
     // if the refractive index was returned weird,
     // then the index isn't valid, so set the propagator to zero for that
     // frequency
-    if (n_ext.real() < 0.9f || n_ord.real() < 0.9f || complex_isnan(n_ext) ||
-        complex_isnan(n_ord)) {
-      propagation_const[i] = 0.0f;
-      propagation_const[i + grid[0].n_grid_complex] = {};
-      polarization_const[i] = {};
-      polarization_const[i + grid[0].n_grid_complex] = {};
-      return;
-    }
+    // if (n_ext.real() < 0.9f || n_ord.real() < 0.9f || complex_isnan(n_ext) ||
+    //     complex_isnan(n_ord)) {
+    //   propagation_const[i] = 0.0f;
+    //   propagation_const[i + grid[0].n_grid_complex] = {};
+    //   polarization_const[i] = {};
+    //   polarization_const[i + grid[0].n_grid_complex] = {};
+    //   return;
+    // }
 
     const std::complex<F> k0 = std::complex<F>(twoPi<F>()
         * grid[0].n0.real() * f / lightC<F>(), 0.0f);
@@ -604,8 +612,8 @@ struct PrepareCartesianGrids {
     const std::complex<F> kz2 =
         std::sqrt(ko - dk) * std::sqrt(ko + dk);
 
-    if (kz1.real() > 0.0f && kz2.real() > 0.0f && !complex_isnan(k0) &&
-        !complex_isnan(kz1) && !complex_isnan(kz2)) {
+    // if (kz1.real() > 0.0f && kz2.real() > 0.0f && !complex_isnan(k0) &&
+    //     !complex_isnan(kz1) && !complex_isnan(kz2)) {
       propagation_const[i] =
           fourier_propagator(ke, dk, F{}, k0.real(), 0.5f * grid[0].dz);
       propagation_const[i + grid[0].n_grid_complex] =
@@ -618,22 +626,25 @@ struct PrepareCartesianGrids {
           std::pow(chi_linear[k + grid[0].n_grid_complex] + static_cast<F>(1.0f), F(0.25f)) * chi12 *
           (twoPi<F>() * twoPi<F>() * f * f) /
           ((2.0f * lightC<F>() * lightC<F>() * kz2)) * grid[0].dz;
-    } else {
-      propagation_const[i] = {};
-      propagation_const[i + grid[0].n_grid_complex] = {};
-      polarization_const[i] = {};
-      polarization_const[i + grid[0].n_grid_complex] = {};
-    }
+    // } else {
+    //   propagation_const[i] = {};
+    //   propagation_const[i + grid[0].n_grid_complex] = {};
+    //   polarization_const[i] = {};
+    //   polarization_const[i + grid[0].n_grid_complex] = {};
+    // }
 
-    if (complex_isnan(propagation_const[i]) ||
-        complex_isnan(propagation_const[i + grid[0].n_grid_complex]) ||
-        complex_isnan(polarization_const[i]) ||
-        complex_isnan(polarization_const[i + grid[0].n_grid_complex])) {
-      propagation_const[i] = {};
-      propagation_const[i + grid[0].n_grid_complex] = {};
-      polarization_const[i] = {};
-      polarization_const[i + grid[0].n_grid_complex] = {};
-    }
+
+    polarization_const[i] = {};
+    polarization_const[i + grid[0].n_grid_complex] = {};
+    // if (complex_isnan(propagation_const[i]) ||
+    //     complex_isnan(propagation_const[i + grid[0].n_grid_complex]) ||
+    //     complex_isnan(polarization_const[i]) ||
+    //     complex_isnan(polarization_const[i + grid[0].n_grid_complex])) {
+    //   propagation_const[i] = {};
+    //   propagation_const[i + grid[0].n_grid_complex] = {};
+    //   polarization_const[i] = {};
+    //   polarization_const[i + grid[0].n_grid_complex] = {};
+    // }
   }
 };
 template struct PrepareCartesianGrids<float>;
@@ -745,11 +756,7 @@ template struct GetChiLinearKernel<double>;
 
 template <std::floating_point F>
 void prepare_grids(vpp::VulkanDevice& device, Allocation<F, vpp::VulkanBuffer>& allocation){
-    // GridDescription<deviceFP>* grid;
-    // std::complex<deviceFP>* chiLinear;
-    // deviceFP* inverseChiLinear;
-    // deviceFP* fieldFactor;
-    // const deviceFP *sellmeierCoefficients;
+
     device.launch_kernel<1>(GetChiLinearKernel<F>{
         .grid = allocation.grid_device.template as<GridDescription<F>>(),
         .chiLinear = allocation.chi_linear.template as<std::complex<F>>(),
@@ -1676,8 +1683,8 @@ static int runRK4Step(
         			.radial_laplacian=allocation.rad_laplacian.template as <deviceFP>()},
     			allocation.grid.n_blocks);
 
-			allocation.d2z.forward(allocation.polarization_time, allocation.workspace);
-
+			//allocation.d2z.forward(allocation.polarization_time, allocation.workspace);
+			allocation.workspace.zero();
 			device.go();
 			device.wait();
 			//rotate nonlinear polarization into the delta frame if biaxial
@@ -1693,7 +1700,7 @@ static int runRK4Step(
 		//advance an RK4 step
 		switch (stepNumber) {
 		case 0:
-		    device.template launch_kernel<minGridDimension>(rkKernel0<deviceFP>{
+		    device.template launch_kernel<threadsPerBlock>(rkKernel0<deviceFP>{
     				.grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
     				.k1=allocation.k.template as<std::complex<deviceFP>>(),
     				.polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
@@ -1710,7 +1717,7 @@ static int runRK4Step(
 			// 	rkKernel0{ sD });
 			break;
 		case 1:
-            device.template launch_kernel<minGridDimension>(rkKernel1<deviceFP>{
+            device.template launch_kernel<threadsPerBlock>(rkKernel1<deviceFP>{
                     .grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
                     .k1=allocation.k.template as<std::complex<deviceFP>>(),
                     .polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
@@ -1726,7 +1733,7 @@ static int runRK4Step(
 			// 	rkKernel1{ sD });
 			break;
 		case 2:
-            device.template launch_kernel<minGridDimension>(rkKernel2<deviceFP>{
+            device.template launch_kernel<threadsPerBlock>(rkKernel2<deviceFP>{
                     .grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
                     .k1=allocation.k.template as<std::complex<deviceFP>>(),
                     .polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
@@ -1742,7 +1749,7 @@ static int runRK4Step(
 			// 	rkKernel2{ sD });
 			break;
 		case 3:
-            device.template launch_kernel<minGridDimension>(rkKernel3<deviceFP>{
+            device.template launch_kernel<threadsPerBlock>(rkKernel3<deviceFP>{
                     .grid=allocation.grid_device.template as<GridDescription<deviceFP>>(),
                     .k1=allocation.k.template as<std::complex<deviceFP>>(),
                     .polarization_factor=allocation.polarization_const.template as<std::complex<deviceFP>>(),
